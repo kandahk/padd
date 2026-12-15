@@ -11,32 +11,36 @@ jobs:
     strategy:
       matrix:
         include:
+          # One macOS job builds both Mac targets: macOS runners are often
+          # scarce, so asking for one instead of two halves the waiting.
           - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
+            name: macos
+            targets: aarch64-apple-darwin x86_64-apple-darwin
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            name: linux-x86_64
+            targets: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            name: linux-arm64
+            targets: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package
+      - name: Build and package
         shell: bash
         run: |
-          name="padd-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir "$name"
-          cp "target/${{ matrix.target }}/release/padd" README.md LICENSE "$name/"
-          tar czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          for target in ${{ matrix.targets }}; do
+            rustup target add "$target"
+            cargo build --release --locked --target "$target"
+            name="padd-${GITHUB_REF_NAME}-$target"
+            mkdir "$name"
+            cp "target/$target/release/padd" README.md LICENSE "$name/"
+            tar czf "$name.tar.gz" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: ${{ matrix.name }}
           path: padd-*.tar.gz*
 
   release:
