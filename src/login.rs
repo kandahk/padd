@@ -2,7 +2,7 @@ use crate::config::{self, Config};
 use crate::providers::{self, ProviderKind};
 use crate::secrets::{self, Stored};
 use anyhow::{Result, bail};
-use dialoguer::{FuzzySelect, Input, Password, Select, theme::ColorfulTheme};
+use dialoguer::{Confirm, FuzzySelect, Input, Password, Select, theme::ColorfulTheme};
 
 /// True when a provider is configured and (if it needs one) its key is saved.
 pub fn is_ready() -> Result<bool> {
@@ -44,10 +44,25 @@ pub fn run() -> Result<Config> {
         .clone()
         .unwrap_or_else(|| kind.default_base_url().to_string());
 
+    // Switching back to a provider used before: offer the saved key.
+    let mut saved = if kind.needs_key() {
+        secrets::get(kind.id())?.filter(|_| {
+            Confirm::with_theme(&theme)
+                .with_prompt(format!("Use your saved {} key?", kind.label()))
+                .default(true)
+                .interact()
+                .unwrap_or(false)
+        })
+    } else {
+        None
+    };
+
     let mut attempts = 0;
     let (key, models) = loop {
         attempts += 1;
-        let key = if kind.needs_key() {
+        let key = if let Some(k) = saved.take() {
+            Some(k)
+        } else if kind.needs_key() {
             if let Some(url) = kind.key_url() {
                 println!("  Get a key at {url}");
             }

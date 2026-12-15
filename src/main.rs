@@ -1,4 +1,6 @@
 mod config;
+mod input;
+mod llm;
 mod login;
 mod providers;
 mod secrets;
@@ -18,7 +20,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Choose a provider and save its credentials
+    #[command(alias = "provider")]
     Login,
+    /// Ask the current model a question and stream the answer
+    Ask {
+        /// Your question
+        #[arg(required = true, trailing_var_arg = true)]
+        question: Vec<String>,
+    },
     /// Remove saved credentials for the current provider
     Logout,
     /// Show the current provider, model and config path
@@ -31,6 +40,7 @@ fn main() -> Result<()> {
         Some(Command::Login) => {
             login::run()?;
         }
+        Some(Command::Ask { question }) => ask(&question.join(" "))?,
         Some(Command::Logout) => login::logout()?,
         Some(Command::Status) => login::status()?,
         None => {
@@ -51,5 +61,26 @@ fn main() -> Result<()> {
             std::process::exit(code);
         }
     }
+    Ok(())
+}
+
+fn ask(question: &str) -> Result<()> {
+    use std::io::Write;
+    let client = llm::Client::load()?;
+    let messages = [llm::Message {
+        role: llm::Role::User,
+        content: question.to_string(),
+    }];
+    let req = llm::Request {
+        system: "You are a helpful assistant inside a terminal. Keep answers short and use plain text.",
+        messages: &messages,
+        max_tokens: 1024,
+    };
+    let mut out = std::io::stdout();
+    client.stream(&req, &mut |t| {
+        let _ = out.write_all(t.as_bytes());
+        let _ = out.flush();
+    })?;
+    println!();
     Ok(())
 }
