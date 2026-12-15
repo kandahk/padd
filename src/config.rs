@@ -14,6 +14,10 @@ pub struct Config {
     /// use zsh-autosuggestions or fish's built-in ones).
     #[serde(default = "default_true")]
     pub suggestions: bool,
+    /// Ask the AI to complete the line when you pause while typing. Off by
+    /// default because each pause is a request to your provider.
+    #[serde(default)]
+    pub ai_autocomplete: bool,
 }
 
 fn default_true() -> bool {

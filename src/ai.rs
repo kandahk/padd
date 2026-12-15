@@ -164,6 +164,40 @@ pub fn to_command(
     Ok(clean(&reply))
 }
 
+const COMPLETE_PROMPT: &str = "You complete the shell command a user is typing, like autocomplete.\n\
+     Reply with the whole command line, starting with exactly what they typed, on one line.\n\
+     No explanation, no markdown, no code fences. Keep it short and likely: the most common way to finish it here.\n\
+     If you can't guess a useful completion, reply with only what they typed.";
+
+/// Suggests how to finish `typed`. Returns only the new text, if any.
+pub fn complete(client: &Client, ctx: &Context, typed: &str) -> Result<Option<String>> {
+    let system = format!("{COMPLETE_PROMPT}\n\n{}", system_prompt_context(ctx));
+    let messages = [Message {
+        role: Role::User,
+        content: typed.to_string(),
+    }];
+    let reply = client.stream(
+        &Request {
+            system: &system,
+            messages: &messages,
+            max_tokens: 80,
+        },
+        &mut |_| {},
+    )?;
+    Ok(completion_suffix(typed, &reply))
+}
+
+/// The part of the model's line that comes after what was typed.
+pub fn completion_suffix(typed: &str, reply: &str) -> Option<String> {
+    let Reply::Command(line) = clean(reply) else {
+        return None;
+    };
+    let line = line.lines().next().unwrap_or("");
+    let rest = line.strip_prefix(typed)?;
+    let rest = rest.trim_end();
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
 /// The request `/fix` sends: the command that went wrong and what the
 /// terminal showed after it.
 pub fn fix_request(cmd: Option<&str>, output: &str) -> String {
@@ -225,6 +259,22 @@ mod tests {
         assert!(
             matches!(clean("# I can't order pizza"), Reply::Note(n) if n == "I can't order pizza")
         );
+    }
+
+    #[test]
+    fn completion_keeps_only_new_text() {
+        assert_eq!(
+            completion_suffix("git ch", "git checkout main").as_deref(),
+            Some("eckout main")
+        );
+        assert_eq!(
+            completion_suffix("ls ", "```\nls -la\n```").as_deref(),
+            Some("-la")
+        );
+        // Not starting with what was typed, or nothing new: no suggestion.
+        assert_eq!(completion_suffix("git ch", "cd ~"), None);
+        assert_eq!(completion_suffix("ls", "ls"), None);
+        assert_eq!(completion_suffix("ls", "# no idea"), None);
     }
 
     #[test]

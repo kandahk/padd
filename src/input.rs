@@ -8,6 +8,10 @@
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/fix", "ask the AI to fix the last command that went wrong"),
     ("/new", "start fresh: # forgets earlier requests"),
+    (
+        "/autocomplete",
+        "turn AI autocomplete on or off (sends what you type to your provider)",
+    ),
     ("/provider", "switch AI provider, model or key"),
     ("/help", "list padd commands"),
 ];
