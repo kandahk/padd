@@ -214,6 +214,34 @@ pub fn fix_request(cmd: Option<&str>, output: &str) -> String {
     )
 }
 
+const EXPLAIN_PROMPT: &str = "You explain shell commands to someone about to run them.\n\
+     Plain text only: no markdown, no code fences, no headings.\n\
+     First line: what the command does overall, in one sentence.\n\
+     Then up to 5 short lines, one per important part, each starting with \"- \".\n\
+     If it deletes, overwrites, changes permissions, uses the network or is hard to undo, end with a line starting with \"Watch out: \".";
+
+/// Explains `cmd`, calling `on_text` as the explanation streams in.
+pub fn explain(
+    client: &Client,
+    ctx: &Context,
+    cmd: &str,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<String> {
+    let system = format!("{EXPLAIN_PROMPT}\n\n{}", system_prompt_context(ctx));
+    let messages = [Message {
+        role: Role::User,
+        content: cmd.to_string(),
+    }];
+    client.stream(
+        &Request {
+            system: &system,
+            messages: &messages,
+            max_tokens: 400,
+        },
+        on_text,
+    )
+}
+
 /// The shell's own working directory, which changes as the user `cd`s.
 pub fn process_cwd(pid: Option<u32>) -> Option<PathBuf> {
     let pid = pid?;

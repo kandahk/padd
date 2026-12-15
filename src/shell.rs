@@ -69,7 +69,14 @@ fn run_command(cmd: &str, writer: &mut dyn Write) {
         }
         _ => {
             println!("At the start of a line:");
-            println!("  # <request>  turn plain English into a command, e.g. # largest files here");
+            println!(
+                "  {:<14} turn plain English into a command, e.g. # largest files here",
+                "# <request>"
+            );
+            println!(
+                "  {:<14} the same, but explain the command and ask before running it",
+                "#? <request>"
+            );
             for (c, help) in COMMANDS {
                 println!("  {c:<14} {help}");
             }
@@ -178,7 +185,7 @@ fn handle_fix(writer: &mut dyn Write, cx: &mut Ctx) {
     };
     let prompt = ai::fix_request(cmd.as_deref(), &output);
     say("\x1b7");
-    handle_ask(&label, &prompt, writer, cx);
+    handle_ask(&label, &prompt, false, writer, cx);
 }
 
 /// With PADD_DEBUG=1, appends what the model said and what padd sent to
@@ -206,7 +213,7 @@ fn send(writer: &mut dyn Write, bytes: &[u8]) {
 
 /// Handles a `#` request: asks the model, then runs or confirms. `label`
 /// is what the session remembers; `prompt` is what the model is sent.
-fn handle_ask(label: &str, prompt: &str, writer: &mut dyn Write, cx: &mut Ctx) {
+fn handle_ask(label: &str, prompt: &str, explain: bool, writer: &mut dyn Write, cx: &mut Ctx) {
     let follow_up = !cx.session.history().is_empty();
     say(if follow_up {
         "\x1b[2m thinking, with your earlier requests… (Ctrl-C to cancel, /new to start fresh)\x1b[0m"
@@ -263,50 +270,129 @@ fn handle_ask(label: &str, prompt: &str, writer: &mut dyn Write, cx: &mut Ctx) {
         }
         Ok(Reply::Command(cmd)) => {
             cx.session.remember(label, &cmd);
-            confirm_and_run(&cmd, writer, cx);
+            confirm_and_run(&cmd, explain, writer, cx);
         }
     }
 }
 
-/// Types a command into the shell, asking first if it looks risky.
-fn confirm_and_run(cmd: &str, writer: &mut dyn Write, cx: &mut Ctx) {
+/// Streams an explanation of `cmd` under the prompt. Ctrl-C stops it.
+fn show_explanation(cmd: &str, cx: &Ctx) {
+    enum Event {
+        Text(String),
+        Done(Result<String>),
+    }
+    say("\n\x1b[2m  explaining… (Ctrl-C to stop)\x1b[0m");
+    let ctx = ai::Context {
+        shell: cx.shell.to_string(),
+        cwd: ai::process_cwd(cx.shell_pid),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
     let cmd = cmd.to_string();
-    match risk::check(&cmd) {
-        None => {
-            cx.mark_line(&cmd);
-            // Typed into the shell as if by the user, so it lands in history.
-            let mut line = cmd.clone().into_bytes();
-            line.push(b'\r');
-            debug_log(&format!("sending to shell: {line:?}"));
-            send(writer, &line);
+    std::thread::spawn(move || {
+        let text_tx = tx.clone();
+        let result = Client::load().and_then(|c| {
+            ai::explain(&c, &ctx, &cmd, &mut |t| {
+                let _ = text_tx.send(Event::Text(t.to_string()));
+            })
+        });
+        let _ = tx.send(Event::Done(result));
+    });
+    let mut started = false;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(30)) {
+            Ok(Event::Text(t)) => {
+                if !started {
+                    // Replace the "explaining…" line with the text.
+                    say("\r\x1b[2K  \x1b[2m");
+                    started = true;
+                }
+                say(&t.replace('\n', "\n  "));
+            }
+            Ok(Event::Done(Err(e))) => {
+                say(&format!(
+                    "\r\x1b[2K  \x1b[31mcould not explain: {e:#}\x1b[0m"
+                ));
+                break;
+            }
+            Ok(Event::Done(Ok(_))) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if stdin_ready(0) {
+                    let mut buf = [0u8; 64];
+                    if read_stdin(&mut buf).is_ok_and(|n| buf[..n].contains(&0x03)) {
+                        say(" …");
+                        break;
+                    }
+                }
+            }
         }
-        Some(reason) => {
-            say(&format!(
-                "\n\x1b[33m⚠ This command needs a yes because {reason}:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m\n  Run it? [y]es, [e]dit, [N]o: "
-            ));
-            let mut key = [0u8; 1];
-            let answer = read_stdin(&mut key)
-                .map(|_| key[0].to_ascii_lowercase())
-                .unwrap_or(b'n');
-            match answer {
-                b'y' => {
-                    say("yes\n");
-                    cx.mark_line(&cmd);
-                    send(writer, b"\r");
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    send(writer, cmd.as_bytes());
-                    send(writer, b"\r");
-                }
-                b'e' => {
-                    say("edit\n");
-                    send(writer, b"\r");
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    send(writer, cmd.as_bytes());
-                }
-                _ => {
-                    say("no\n");
-                    send(writer, b"\r");
-                }
+    }
+    say("\x1b[0m\n");
+}
+
+/// Types a command into the shell. Asks first if it looks risky, or if the
+/// user asked with `#?`, which also explains it up front.
+fn confirm_and_run(cmd: &str, explain_first: bool, writer: &mut dyn Write, cx: &mut Ctx) {
+    let cmd = cmd.to_string();
+    let reason = risk::check(&cmd);
+    if reason.is_none() && !explain_first {
+        cx.mark_line(&cmd);
+        // Typed into the shell as if by the user, so it lands in history.
+        let mut line = cmd.clone().into_bytes();
+        line.push(b'\r');
+        debug_log(&format!("sending to shell: {line:?}"));
+        send(writer, &line);
+        return;
+    }
+    match reason {
+        Some(reason) => say(&format!(
+            "\n\x1b[33m⚠ This command needs a yes because {reason}:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m"
+        )),
+        None => say(&format!(
+            "\n\x1b[36mpadd suggests:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m"
+        )),
+    }
+    let mut explained = false;
+    if explain_first {
+        show_explanation(&cmd, cx);
+        explained = true;
+    }
+    loop {
+        if explained {
+            say("  Run it? [y]es, [e]dit, [N]o: ");
+        } else {
+            say("\n  Run it? [y]es, [e]dit, [?] explain, [N]o: ");
+        }
+        let mut key = [0u8; 1];
+        let answer = read_stdin(&mut key)
+            .map(|_| key[0].to_ascii_lowercase())
+            .unwrap_or(b'n');
+        match answer {
+            b'?' if !explained => {
+                say("explain");
+                show_explanation(&cmd, cx);
+                explained = true;
+            }
+            b'y' => {
+                say("yes\n");
+                cx.mark_line(&cmd);
+                send(writer, b"\r");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                send(writer, cmd.as_bytes());
+                send(writer, b"\r");
+                return;
+            }
+            b'e' => {
+                say("edit\n");
+                send(writer, b"\r");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                send(writer, cmd.as_bytes());
+                return;
+            }
+            _ => {
+                say("no\n");
+                send(writer, b"\r");
+                return;
             }
         }
     }
@@ -667,7 +753,12 @@ pub fn run() -> Result<i32> {
                                     session: &mut session,
                                     tail: &tail,
                                 };
-                                handle_ask(&q, &q, &mut writer, &mut cx);
+                                // `#? ...` asks first and explains the command.
+                                let (explain, q) = match q.strip_prefix('?') {
+                                    Some(rest) => (true, rest.trim()),
+                                    None => (false, q.as_str()),
+                                };
+                                handle_ask(q, q, explain, &mut writer, &mut cx);
                             }
                             Action::Submitted(line) => history.add(&line),
                             Action::Entered(line) => {

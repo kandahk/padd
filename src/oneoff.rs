@@ -79,16 +79,37 @@ pub fn run(request: &str, opts: &Options) -> Result<i32> {
         }
         Some(reason) if interactive => {
             eprint!(
-                "\x1b[33m⚠ This command needs a yes because {reason}:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m\n  Run it? [y/N] "
+                "\x1b[33m⚠ This command needs a yes because {reason}:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m\n"
             );
-            let _ = std::io::stderr().flush();
-            let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer)?;
-            if !answer.trim().eq_ignore_ascii_case("y")
-                && !answer.trim().eq_ignore_ascii_case("yes")
-            {
-                eprintln!("Not run.");
-                return Ok(1);
+            let mut explained = false;
+            loop {
+                if explained {
+                    eprint!("  Run it? [y/N] ");
+                } else {
+                    eprint!("  Run it? [y/N, ? to explain] ");
+                }
+                let _ = std::io::stderr().flush();
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                let answer = answer.trim().to_ascii_lowercase();
+                if answer == "?" && !explained {
+                    eprint!("{dim}  ");
+                    let res = ai::explain(&client, &ctx, &cmd, &mut |t| {
+                        eprint!("{}", t.replace('\n', "\n  "));
+                        let _ = std::io::stderr().flush();
+                    });
+                    eprintln!("{reset}");
+                    if let Err(e) = res {
+                        eprintln!("  could not explain: {e:#}");
+                    }
+                    explained = true;
+                    continue;
+                }
+                if answer != "y" && answer != "yes" {
+                    eprintln!("Not run.");
+                    return Ok(1);
+                }
+                break;
             }
         }
         Some(reason) => {
