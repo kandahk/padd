@@ -7,6 +7,7 @@ use crate::input::{Action, COMMANDS, Router};
 use crate::llm::Client;
 use crate::risk;
 use crate::suggest::History;
+use crate::tail::Tail;
 use anyhow::{Context, Result};
 use crossterm::terminal;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -115,6 +116,71 @@ fn say(text: &str) {
 /// Restores the cursor saved when `#` was typed and clears what we drew.
 const WIPE: &str = "\x1b8\x1b[J";
 
+/// Earlier requests are forgotten after this long without a new one.
+const FORGET_AFTER: Duration = Duration::from_secs(30 * 60);
+
+/// What padd remembers between requests in one session.
+#[derive(Default)]
+struct Session {
+    /// Earlier `#` requests and replies, for follow-ups.
+    turns: Vec<ai::Turn>,
+    last_ask: Option<Instant>,
+    /// The last command sent to the shell (None if padd couldn't follow
+    /// what was typed) and where its output starts, for `/fix`.
+    last_run: Option<(Option<String>, u64)>,
+}
+
+impl Session {
+    fn history(&mut self) -> &[ai::Turn] {
+        if self.last_ask.is_some_and(|t| t.elapsed() > FORGET_AFTER) {
+            self.turns.clear();
+        }
+        &self.turns
+    }
+
+    fn remember(&mut self, request: &str, reply: &str) {
+        self.turns.push(ai::Turn {
+            request: request.to_string(),
+            reply: reply.to_string(),
+        });
+        let extra = self.turns.len().saturating_sub(ai::MAX_TURNS);
+        self.turns.drain(..extra);
+        self.last_ask = Some(Instant::now());
+    }
+}
+
+/// Shared state the `#` and `/fix` handlers need.
+struct Ctx<'a> {
+    shell: &'a str,
+    shell_pid: Option<u32>,
+    session: &'a mut Session,
+    tail: &'a Mutex<Tail>,
+}
+
+impl Ctx<'_> {
+    fn mark_line(&mut self, cmd: &str) {
+        let mark = self.tail.lock().map(|t| t.line_start()).unwrap_or(0);
+        self.session.last_run = Some((Some(cmd.to_string()), mark));
+    }
+}
+
+/// `/fix`: sends the last command and what it printed to the model.
+fn handle_fix(writer: &mut dyn Write, cx: &mut Ctx) {
+    let Some((cmd, mark)) = cx.session.last_run.clone() else {
+        say("\n\x1b[33mpadd: nothing to fix yet. Run a command first.\x1b[0m\n");
+        send(writer, b"\r");
+        return;
+    };
+    let output = cx.tail.lock().map(|t| t.since(mark)).unwrap_or_default();
+    let label = match &cmd {
+        Some(c) => format!("fix: {c}"),
+        None => "fix the last command".to_string(),
+    };
+    let prompt = ai::fix_request(cmd.as_deref(), &output);
+    say("\x1b7");
+    handle_ask(&label, &prompt, writer, cx);
+}
+
 /// With PADD_DEBUG=1, appends what the model said and what padd sent to
 /// ~/.config/padd/debug.log, to help diagnose shell-specific problems.
 fn debug_log(msg: &str) {
@@ -138,18 +204,25 @@ fn send(writer: &mut dyn Write, bytes: &[u8]) {
     let _ = writer.flush();
 }
 
-/// Handles a `#` request: asks the model, then runs, confirms or explains.
-fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Option<u32>) {
-    say("\x1b[2m thinking… (Ctrl-C to cancel)\x1b[0m");
+/// Handles a `#` request: asks the model, then runs or confirms. `label`
+/// is what the session remembers; `prompt` is what the model is sent.
+fn handle_ask(label: &str, prompt: &str, writer: &mut dyn Write, cx: &mut Ctx) {
+    let follow_up = !cx.session.history().is_empty();
+    say(if follow_up {
+        "\x1b[2m thinking, with your earlier requests… (Ctrl-C to cancel, /new to start fresh)\x1b[0m"
+    } else {
+        "\x1b[2m thinking… (Ctrl-C to cancel)\x1b[0m"
+    });
     let ctx = ai::Context {
-        shell: shell.to_string(),
-        cwd: ai::process_cwd(shell_pid),
+        shell: cx.shell.to_string(),
+        cwd: ai::process_cwd(cx.shell_pid),
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    let request = request.to_string();
-    let request_copy = request.clone();
+    let history = cx.session.history().to_vec();
+    let request = prompt.to_string();
+    let request_copy = label.to_string();
     std::thread::spawn(move || {
-        let result = Client::load().and_then(|c| ai::to_command(&c, &ctx, &request));
+        let result = Client::load().and_then(|c| ai::to_command(&c, &ctx, &history, &request));
         let _ = tx.send(result);
     });
 
@@ -180,6 +253,7 @@ fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Opt
             send(writer, b"\r");
         }
         Ok(Reply::Note(note)) => {
+            cx.session.remember(label, &format!("# {note}"));
             say(&format!("\n\x1b[33mpadd: {note}\x1b[0m\n"));
             send(writer, b"\r");
         }
@@ -187,43 +261,54 @@ fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Opt
             say("\n\x1b[33mpadd: the model returned nothing. Try rewording.\x1b[0m\n");
             send(writer, b"\r");
         }
-        Ok(Reply::Command(cmd)) => match risk::check(&cmd) {
-            None => {
-                // Typed into the shell as if by the user, so it lands in history.
-                let mut line = cmd.clone().into_bytes();
-                line.push(b'\r');
-                debug_log(&format!("sending to shell: {line:?}"));
-                send(writer, &line);
-            }
-            Some(reason) => {
-                say(&format!(
-                    "\n\x1b[33m⚠ This command needs a yes because {reason}:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m\n  Run it? [y]es, [e]dit, [N]o: "
-                ));
-                let mut key = [0u8; 1];
-                let answer = read_stdin(&mut key)
-                    .map(|_| key[0].to_ascii_lowercase())
-                    .unwrap_or(b'n');
-                match answer {
-                    b'y' => {
-                        say("yes\n");
-                        send(writer, b"\r");
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        send(writer, cmd.as_bytes());
-                        send(writer, b"\r");
-                    }
-                    b'e' => {
-                        say("edit\n");
-                        send(writer, b"\r");
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        send(writer, cmd.as_bytes());
-                    }
-                    _ => {
-                        say("no\n");
-                        send(writer, b"\r");
-                    }
+        Ok(Reply::Command(cmd)) => {
+            cx.session.remember(label, &cmd);
+            confirm_and_run(&cmd, writer, cx);
+        }
+    }
+}
+
+/// Types a command into the shell, asking first if it looks risky.
+fn confirm_and_run(cmd: &str, writer: &mut dyn Write, cx: &mut Ctx) {
+    let cmd = cmd.to_string();
+    match risk::check(&cmd) {
+        None => {
+            cx.mark_line(&cmd);
+            // Typed into the shell as if by the user, so it lands in history.
+            let mut line = cmd.clone().into_bytes();
+            line.push(b'\r');
+            debug_log(&format!("sending to shell: {line:?}"));
+            send(writer, &line);
+        }
+        Some(reason) => {
+            say(&format!(
+                "\n\x1b[33m⚠ This command needs a yes because {reason}:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m\n  Run it? [y]es, [e]dit, [N]o: "
+            ));
+            let mut key = [0u8; 1];
+            let answer = read_stdin(&mut key)
+                .map(|_| key[0].to_ascii_lowercase())
+                .unwrap_or(b'n');
+            match answer {
+                b'y' => {
+                    say("yes\n");
+                    cx.mark_line(&cmd);
+                    send(writer, b"\r");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    send(writer, cmd.as_bytes());
+                    send(writer, b"\r");
+                }
+                b'e' => {
+                    say("edit\n");
+                    send(writer, b"\r");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    send(writer, cmd.as_bytes());
+                }
+                _ => {
+                    say("no\n");
+                    send(writer, b"\r");
                 }
             }
-        },
+        }
     }
 }
 
@@ -357,10 +442,13 @@ pub fn run() -> Result<i32> {
     terminal::enable_raw_mode()?;
     let _guard = RawGuard;
 
+    let tail = Arc::new(Mutex::new(Tail::default()));
+
     // Shell output -> our terminal.
     let out = {
         let alt_screen = Arc::clone(&alt_screen);
         let ghost = Arc::clone(&ghost);
+        let tail = Arc::clone(&tail);
         std::thread::spawn(move || {
             let mut stdout = std::io::stdout();
             let mut buf = [0u8; 8192];
@@ -370,6 +458,9 @@ pub fn run() -> Result<i32> {
                 }
                 let _ = stdout.flush();
                 update_alt_screen(&buf[..n], &alt_screen);
+                if let Ok(mut t) = tail.lock() {
+                    t.push(&buf[..n]);
+                }
                 if let Ok(mut g) = ghost.lock() {
                     g.last_output = Instant::now();
                 }
@@ -382,6 +473,7 @@ pub fn run() -> Result<i32> {
     std::thread::spawn(move || {
         let mut stdout = std::io::stdout();
         let mut router = Router::default();
+        let mut session = Session::default();
         let mut fg_cache: Option<(libc::pid_t, bool)> = None;
         let mut history = if suggestions {
             History::load(&shell)
@@ -448,9 +540,37 @@ pub fn run() -> Result<i32> {
                                 let _ = stdout.write_all(&b);
                                 let _ = stdout.flush();
                             }
+                            Action::Run("/fix") => {
+                                let mut cx = Ctx {
+                                    shell: &shell,
+                                    shell_pid,
+                                    session: &mut session,
+                                    tail: &tail,
+                                };
+                                handle_fix(&mut writer, &mut cx);
+                            }
+                            Action::Run("/new") => {
+                                session.turns.clear();
+                                say(
+                                    "\r\n\x1b[2mpadd: starting fresh. # won't use your earlier requests.\x1b[0m\r\n",
+                                );
+                                send(&mut writer, b"\r");
+                            }
                             Action::Run(c) => run_command(c, &mut writer),
-                            Action::Ask(q) => handle_ask(&q, &mut writer, &shell, shell_pid),
+                            Action::Ask(q) => {
+                                let mut cx = Ctx {
+                                    shell: &shell,
+                                    shell_pid,
+                                    session: &mut session,
+                                    tail: &tail,
+                                };
+                                handle_ask(&q, &q, &mut writer, &mut cx);
+                            }
                             Action::Submitted(line) => history.add(&line),
+                            Action::Entered(line) => {
+                                let mark = tail.lock().map(|t| t.line_start()).unwrap_or(0);
+                                session.last_run = Some((line, mark));
+                            }
                             Action::Forward(_) => unreachable!(),
                         }
                     }

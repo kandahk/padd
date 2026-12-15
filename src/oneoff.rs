@@ -51,7 +51,7 @@ pub fn run(request: &str, opts: &Options) -> Result<i32> {
         shell: shell(),
         cwd: std::env::current_dir().ok(),
     };
-    let cmd = match ai::to_command(&client, &ctx, request)? {
+    let cmd = match ai::to_command(&client, &ctx, &[], request)? {
         Reply::Note(note) => {
             eprintln!("padd: {note}");
             return Ok(1);

@@ -9,6 +9,7 @@ mod risk;
 mod secrets;
 mod shell;
 mod suggest;
+mod tail;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
