@@ -58,7 +58,8 @@ pub fn run() -> Result<Config> {
         } else {
             None
         };
-        print!("  Checking... ");
+        print!("  Checking with {}... ", kind.label());
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         match providers::verify(kind, &effective_url, key.as_deref()) {
             Ok(models) => {
                 println!("ok");

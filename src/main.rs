@@ -40,6 +40,13 @@ fn main() -> Result<()> {
                 login::run()?;
                 println!();
             }
+            if let Some(cfg) = config::load()? {
+                println!(
+                    "padd is running your shell ({} · {}). AI commands with `#` are coming soon. Type `exit` to leave padd.",
+                    cfg.provider.label(),
+                    cfg.model
+                );
+            }
             let code = shell::run()?;
             std::process::exit(code);
         }
