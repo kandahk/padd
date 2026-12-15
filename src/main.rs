@@ -57,7 +57,15 @@ enum Command {
     Other(Vec<String>),
 }
 
-fn main() -> Result<()> {
+fn main() {
+    // Errors become one short line, never a raw Rust error or backtrace.
+    if let Err(e) = run() {
+        eprintln!("padd: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Login) => {
