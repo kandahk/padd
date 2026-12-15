@@ -27,8 +27,8 @@ pub struct Router {
     held: Option<String>,
     /// Text typed after `#`, while padd owns the line.
     hash: Option<Vec<u8>>,
-    /// Inside an escape sequence (arrow keys, paste markers) in `#` mode.
-    in_escape: bool,
+    /// Where we are inside an escape sequence.
+    esc: Esc,
 }
 
 impl Default for Router {
@@ -37,8 +37,59 @@ impl Default for Router {
             at_line_start: true,
             held: None,
             hash: None,
-            in_escape: false,
+            esc: Esc::None,
         }
+    }
+}
+
+/// Escape sequences on the input side are either keys (arrows, Home,
+/// paste markers) or the terminal answering a question the shell asked
+/// (cursor position, colours, focus). Answers must not count as typing,
+/// or padd would think the user had already started the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Esc {
+    None,
+    Start,
+    Csi,
+    Ss3,
+    /// OSC / DCS / APC / PM string, ended by BEL or ESC \.
+    Str,
+    StrEnd,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EscStep {
+    NotEscape,
+    Inside,
+    EndKey,
+    EndReply,
+}
+
+impl Esc {
+    fn step(&mut self, b: u8) -> EscStep {
+        use EscStep::*;
+        let (next, result) = match (*self, b) {
+            (Esc::None, 0x1b) => (Esc::Start, Inside),
+            (Esc::None, _) => (Esc::None, NotEscape),
+            (Esc::Start, b'[') => (Esc::Csi, Inside),
+            (Esc::Start, b'O') => (Esc::Ss3, Inside),
+            (Esc::Start, b']' | b'P' | b'_' | b'^') => (Esc::Str, Inside),
+            (Esc::Start, _) => (Esc::None, EndKey), // Alt+key
+            (Esc::Csi, 0x40..=0x7e) => {
+                // R: cursor position, c: device attributes, n: status,
+                // I/O: focus in/out, t: window report, y: mode report.
+                let reply = matches!(b, b'R' | b'c' | b'n' | b'I' | b'O' | b't' | b'y');
+                (Esc::None, if reply { EndReply } else { EndKey })
+            }
+            (Esc::Csi, _) => (Esc::Csi, Inside),
+            (Esc::Ss3, _) => (Esc::None, EndKey),
+            (Esc::Str, 0x07) => (Esc::None, EndReply),
+            (Esc::Str, 0x1b) => (Esc::StrEnd, Inside),
+            (Esc::Str, _) => (Esc::Str, Inside),
+            (Esc::StrEnd, _) => (Esc::None, EndReply),
+        };
+        *self = next;
+        result
     }
 }
 
@@ -59,6 +110,18 @@ impl Router {
             return;
         }
         let Some(held) = self.held.as_mut() else {
+            match self.esc.step(b) {
+                EscStep::NotEscape => {}
+                EscStep::Inside | EscStep::EndReply => {
+                    out.push(Action::Forward(vec![b]));
+                    return;
+                }
+                EscStep::EndKey => {
+                    self.at_line_start = false;
+                    out.push(Action::Forward(vec![b]));
+                    return;
+                }
+            }
             if b == b'#' && self.at_line_start && !passthrough {
                 self.hash = Some(Vec::new());
                 let mut e = SAVE.to_vec();
@@ -118,6 +181,9 @@ impl Router {
                     let held = self.held.take().unwrap();
                     self.at_line_start = false;
                     out.push(Action::Echo(erase(held.len())));
+                    if b == 0x1b {
+                        self.esc = Esc::Start;
+                    }
                     // Held text is always ASCII, so its bytes are exact.
                     let mut bytes = held.as_bytes().to_vec();
                     bytes.push(b);
@@ -130,14 +196,11 @@ impl Router {
 
 impl Router {
     fn feed_hash(&mut self, b: u8, out: &mut Vec<Action>) {
-        let text = self.hash.as_mut().unwrap();
-        if self.in_escape {
-            // CSI sequences end with a byte in @..~; skip the whole thing.
-            if (0x40..=0x7e).contains(&b) && b != b'[' {
-                self.in_escape = false;
-            }
+        // Arrow keys, paste markers and terminal replies are swallowed.
+        if self.esc.step(b) != EscStep::NotEscape {
             return;
         }
+        let text = self.hash.as_mut().unwrap();
         match b {
             b'\r' | b'\n' => {
                 let request = String::from_utf8_lossy(text).trim().to_string();
@@ -173,7 +236,6 @@ impl Router {
                 e.extend_from_slice(RESTORE_CLEAR);
                 out.push(Action::Echo(e));
             }
-            0x1b => self.in_escape = true,
             0x15 => {
                 // Ctrl-U clears the request but stays in `#` mode.
                 text.clear();
@@ -260,6 +322,21 @@ mod tests {
         assert_eq!(fwd, b"ls\r");
         let (a, _) = asks(b"#   \r");
         assert!(a.is_empty());
+    }
+
+    #[test]
+    fn terminal_replies_do_not_count_as_typing() {
+        // Cursor position report, focus-in, and an OSC colour reply arrive
+        // before the user types `#`.
+        let (a, fwd) = asks(b"\x1b[12;5R\x1b[I\x1b]11;rgb:0000/0000/0000\x07\x1b]10;rgb:ffff/ffff/ffff\x1b\\# list files\r");
+        assert_eq!(a, vec!["list files"]);
+        assert!(fwd.starts_with(b"\x1b[12;5R"));
+        // An arrow key is real editing, so `#` after it goes to the shell.
+        let (a, _) = asks(b"\x1b[A#x\r");
+        assert!(a.is_empty());
+        // Replies arriving while typing a request are not added to it.
+        let (a, _) = asks(b"# big\x1b[3;1R files\r");
+        assert_eq!(a, vec!["big files"]);
     }
 
     #[test]
