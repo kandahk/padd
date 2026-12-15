@@ -1539,6 +1539,7 @@ dependencies = [
  "dialoguer",
  "dirs",
  "keyring",
+ "libc",
  "portable-pty",
  "reqwest",
  "serde",

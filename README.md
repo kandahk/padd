@@ -4,13 +4,15 @@ An AI-assisted terminal for macOS and Linux. Bring your own key.
 
 padd runs your normal shell and adds an AI layer on top:
 
-- **`#` plain English to commands** (coming in step 3): type `# find files over 1GB in Downloads` and padd turns it into a command. Safe commands run straight away. Risky ones (`rm -rf`, `sudo`, writes to system paths and so on) ask first.
+- **`#` plain English to commands**: type `# find files over 1GB in Downloads` at the start of a line and padd turns it into a command. Safe commands run straight away. Risky ones (`rm -rf`, `sudo`, `dd`, `curl | sh`, writes to system folders, `git push --force` and so on) show the command and ask `[y]es, [e]dit, [N]o`. Ctrl-C cancels while it's thinking.
 - **Autocomplete** (coming in step 4): suggestions from your history, with optional AI suggestions.
 - **Your provider, your key**: Anthropic, OpenAI, OpenCode Zen, or local models through Ollama.
 
 ## Status
 
 Early development. What works today:
+
+- `#` requests, with the risky-command check described above. padd sends the model your request, OS, shell, current folder and the names of the visible files in it (never file contents or hidden files).
 
 - `padd` starts your `$SHELL` inside padd, so everything works as usual.
 - On first run, padd asks which provider to use, checks your key with a test call and lets you pick a model.

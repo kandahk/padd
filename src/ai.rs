@@ -1,0 +1,191 @@
+//! Turns a plain-English request into one shell command.
+
+use crate::llm::{Client, Message, Request, Role};
+use anyhow::Result;
+use std::path::{Path, PathBuf};
+
+pub enum Reply {
+    Command(String),
+    /// The model couldn't make a command and explained why.
+    Note(String),
+}
+
+pub struct Context {
+    pub shell: String,
+    pub cwd: Option<PathBuf>,
+}
+
+fn os_name() -> String {
+    match std::env::consts::OS {
+        "macos" => {
+            let v = std::process::Command::new("sw_vers")
+                .arg("-productVersion")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            format!("macOS {v} (BSD userland: use BSD flags for sed, find, date, stat)")
+        }
+        "linux" => {
+            let pretty = std::fs::read_to_string("/etc/os-release")
+                .ok()
+                .and_then(|s| {
+                    s.lines().find_map(|l| {
+                        l.strip_prefix("PRETTY_NAME=")
+                            .map(|v| v.trim_matches('"').to_string())
+                    })
+                })
+                .unwrap_or_else(|| "Linux".into());
+            format!("{pretty} (GNU userland)")
+        }
+        other => other.to_string(),
+    }
+}
+
+fn list_dir(dir: &Path) -> String {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return String::new();
+    };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        // Hidden files stay private; only visible names give the model context.
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                format!("{n}/")
+            } else {
+                n
+            }
+        })
+        .collect();
+    names.sort();
+    let total = names.len();
+    names.truncate(40);
+    let mut s = names.join("  ");
+    if total > 40 {
+        s.push_str(&format!("  … ({} more)", total - 40));
+    }
+    s
+}
+
+pub fn system_prompt(ctx: &Context) -> String {
+    let shell = Path::new(&ctx.shell)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ctx.shell.clone());
+    let mut s = format!(
+        "You turn a request written in plain English into a single shell command.\n\
+         Reply with the command only: no explanation, no markdown, no code fences, no leading $.\n\
+         Use one line. Chain steps with && or pipes if needed.\n\
+         Prefer standard tools that are already installed. Do not add sudo unless the request needs it.\n\
+         If the request is unclear, unsafe to guess, or not something a shell command can do, reply with a single line starting with \"# \" that briefly says why.\n\n\
+         Operating system: {}\nShell: {shell}\n",
+        os_name()
+    );
+    if let Some(cwd) = &ctx.cwd {
+        s.push_str(&format!("Current folder: {}\n", cwd.display()));
+        let ls = list_dir(cwd);
+        if !ls.is_empty() {
+            s.push_str(&format!("Folder contents: {ls}\n"));
+        }
+    }
+    s
+}
+
+/// Strips the wrapping that models add despite being asked not to.
+pub fn clean(reply: &str) -> Reply {
+    let mut t = reply.trim();
+    if let Some(inner) = t.strip_prefix("```") {
+        // Drop an optional language tag on the fence line.
+        let inner = inner
+            .split_once('\n')
+            .map(|(_, rest)| rest)
+            .unwrap_or(inner);
+        t = inner.trim_end().strip_suffix("```").unwrap_or(inner).trim();
+    }
+    let t = t.trim_matches('`').trim();
+    let t = t.strip_prefix("$ ").unwrap_or(t).trim();
+    if let Some(note) = t.strip_prefix('#') {
+        return Reply::Note(note.trim().to_string());
+    }
+    Reply::Command(t.to_string())
+}
+
+pub fn to_command(client: &Client, ctx: &Context, request: &str) -> Result<Reply> {
+    let system = system_prompt(ctx);
+    let messages = [Message {
+        role: Role::User,
+        content: request.to_string(),
+    }];
+    let reply = client.stream(
+        &Request {
+            system: &system,
+            messages: &messages,
+            max_tokens: 512,
+        },
+        &mut |_| {},
+    )?;
+    Ok(clean(&reply))
+}
+
+/// The shell's own working directory, which changes as the user `cd`s.
+pub fn process_cwd(pid: Option<u32>) -> Option<PathBuf> {
+    let pid = pid?;
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // macOS: ask lsof for the cwd file descriptor.
+        let out = std::process::Command::new("lsof")
+            .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix('n').map(PathBuf::from))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmd(s: &str) -> String {
+        match clean(s) {
+            Reply::Command(c) => c,
+            Reply::Note(n) => panic!("got note {n}"),
+        }
+    }
+
+    #[test]
+    fn cleans_model_output() {
+        assert_eq!(cmd("ls -la"), "ls -la");
+        assert_eq!(cmd("```bash\nls -la\n```"), "ls -la");
+        assert_eq!(cmd("```\ndu -sh *\n```\n"), "du -sh *");
+        assert_eq!(cmd("`pwd`"), "pwd");
+        assert_eq!(cmd("$ git status"), "git status");
+        assert!(
+            matches!(clean("# I can't order pizza"), Reply::Note(n) if n == "I can't order pizza")
+        );
+    }
+
+    #[test]
+    fn prompt_includes_context() {
+        let ctx = Context {
+            shell: "/bin/zsh".into(),
+            cwd: Some(std::env::temp_dir()),
+        };
+        let p = system_prompt(&ctx);
+        assert!(p.contains("Shell: zsh"));
+        assert!(p.contains("Current folder:"));
+    }
+
+    #[test]
+    fn finds_own_cwd() {
+        let me = std::process::id();
+        assert_eq!(process_cwd(Some(me)), std::env::current_dir().ok());
+    }
+}

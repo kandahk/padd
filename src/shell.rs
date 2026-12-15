@@ -2,7 +2,10 @@
 //! output. Keystrokes pass through `input::Router`, which picks out padd's
 //! own `/` commands.
 
+use crate::ai::{self, Reply};
 use crate::input::{Action, COMMANDS, Router};
+use crate::llm::Client;
+use crate::risk;
 use anyhow::{Context, Result};
 use crossterm::terminal;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -57,9 +60,10 @@ fn run_command(cmd: &str, writer: &mut dyn Write) {
             }
         }
         _ => {
-            println!("padd commands (type at the start of a line):");
+            println!("At the start of a line:");
+            println!("  # <request>  turn plain English into a command, e.g. # largest files here");
             for (c, help) in COMMANDS {
-                println!("  {c:<10} {help}");
+                println!("  {c:<12} {help}");
             }
         }
     }
@@ -68,6 +72,124 @@ fn run_command(cmd: &str, writer: &mut dyn Write) {
     // Ask the shell to draw a fresh prompt.
     let _ = writer.write_all(b"\r");
     let _ = writer.flush();
+}
+
+/// Reads from the terminal without std's buffering, so bytes read while
+/// waiting for the AI and in the main loop never get mixed up.
+fn read_stdin(buf: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
+/// True if a key is waiting, checking for at most `ms` milliseconds.
+fn stdin_ready(ms: i32) -> bool {
+    let mut fds = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    unsafe { libc::poll(&mut fds, 1, ms) > 0 }
+}
+
+fn say(text: &str) {
+    let mut out = std::io::stdout();
+    let _ = out.write_all(text.replace('\n', "\r\n").as_bytes());
+    let _ = out.flush();
+}
+
+/// Restores the cursor saved when `#` was typed and clears what we drew.
+const WIPE: &str = "\x1b8\x1b[J";
+
+fn send(writer: &mut dyn Write, bytes: &[u8]) {
+    let _ = writer.write_all(bytes);
+    let _ = writer.flush();
+}
+
+/// Handles a `#` request: asks the model, then runs, confirms or explains.
+fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Option<u32>) {
+    say("\x1b[2m thinking… (Ctrl-C to cancel)\x1b[0m");
+    let ctx = ai::Context {
+        shell: shell.to_string(),
+        cwd: ai::process_cwd(shell_pid),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let request = request.to_string();
+    std::thread::spawn(move || {
+        let result = Client::load().and_then(|c| ai::to_command(&c, &ctx, &request));
+        let _ = tx.send(result);
+    });
+
+    let result = loop {
+        if let Ok(r) = rx.recv_timeout(std::time::Duration::from_millis(30)) {
+            break r;
+        }
+        if stdin_ready(0) {
+            let mut buf = [0u8; 64];
+            if read_stdin(&mut buf).is_ok_and(|n| buf[..n].contains(&0x03)) {
+                say(WIPE);
+                return;
+            }
+        }
+    };
+    say(WIPE);
+
+    match result {
+        Err(e) => {
+            say(&format!("\n\x1b[31mpadd: {e:#}\x1b[0m\n"));
+            send(writer, b"\r");
+        }
+        Ok(Reply::Note(note)) => {
+            say(&format!("\n\x1b[33mpadd: {note}\x1b[0m\n"));
+            send(writer, b"\r");
+        }
+        Ok(Reply::Command(cmd)) if cmd.is_empty() => {
+            say("\n\x1b[33mpadd: the model returned nothing. Try rewording.\x1b[0m\n");
+            send(writer, b"\r");
+        }
+        Ok(Reply::Command(cmd)) => match risk::check(&cmd) {
+            None => {
+                // Typed into the shell as if by the user, so it lands in history.
+                send(writer, cmd.as_bytes());
+                send(writer, b"\r");
+            }
+            Some(reason) => {
+                say(&format!(
+                    "\n\x1b[33m⚠ This command needs a yes because {reason}:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m\n  Run it? [y]es, [e]dit, [N]o: "
+                ));
+                let mut key = [0u8; 1];
+                let answer = read_stdin(&mut key)
+                    .map(|_| key[0].to_ascii_lowercase())
+                    .unwrap_or(b'n');
+                match answer {
+                    b'y' => {
+                        say("yes\n");
+                        send(writer, b"\r");
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        send(writer, cmd.as_bytes());
+                        send(writer, b"\r");
+                    }
+                    b'e' => {
+                        say("edit\n");
+                        send(writer, b"\r");
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        send(writer, cmd.as_bytes());
+                    }
+                    _ => {
+                        say("no\n");
+                        send(writer, b"\r");
+                    }
+                }
+            }
+        },
+    }
 }
 
 pub fn run() -> Result<i32> {
@@ -88,6 +210,7 @@ pub fn run() -> Result<i32> {
         .spawn_command(cmd)
         .with_context(|| format!("could not start {shell}"))?;
     drop(pair.slave);
+    let shell_pid = child.process_id();
 
     let mut reader = pair.master.try_clone_reader()?;
     let mut writer = pair.master.take_writer()?;
@@ -115,12 +238,11 @@ pub fn run() -> Result<i32> {
 
     // Keyboard -> router -> shell (or a padd command).
     std::thread::spawn(move || {
-        let mut stdin = std::io::stdin();
         let mut stdout = std::io::stdout();
         let mut router = Router::default();
         let mut buf = [0u8; 1024];
         let mut actions = Vec::new();
-        while let Ok(n) = stdin.read(&mut buf) {
+        while let Ok(n) = read_stdin(&mut buf) {
             if n == 0 {
                 break;
             }
@@ -145,6 +267,7 @@ pub fn run() -> Result<i32> {
                                 let _ = stdout.flush();
                             }
                             Action::Run(c) => run_command(c, &mut writer),
+                            Action::Ask(q) => handle_ask(&q, &mut writer, &shell, shell_pid),
                             Action::Forward(_) => unreachable!(),
                         }
                     }
