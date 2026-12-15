@@ -11,10 +11,16 @@ padd runs your normal shell and adds an AI layer on top:
 
 ## Install
 
-With Homebrew (once a release is published and the tap is set up):
+With Homebrew:
 
 ```sh
 brew install kandahk/padd/padd
+```
+
+Or with the install script, which downloads the latest release, checks its checksum and puts `padd` in `~/.local/bin`:
+
+```sh
+curl -fsSL https://paddterm.dev/install.sh | sh
 ```
 
 From source (needs [Rust](https://rustup.rs)):
@@ -71,6 +77,10 @@ suggestions = true   # set to false if you already use zsh-autosuggestions or fi
 ```
 
 Set `PADD_DEBUG=1` to log what the model replied and what padd sent to your shell in `~/.config/padd/debug.log`.
+
+## Website
+
+The [paddterm.dev](https://paddterm.dev) page and `install.sh` live in `site/` and are published to GitHub Pages on every push to `main` that changes them.
 
 ## Releasing
 
