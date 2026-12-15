@@ -12,6 +12,14 @@ pub struct Config {
     pub base_url: Option<String>,
 }
 
+impl Config {
+    pub fn base_url(&self) -> String {
+        self.base_url
+            .clone()
+            .unwrap_or_else(|| self.provider.default_base_url().to_string())
+    }
+}
+
 pub fn dir() -> Result<PathBuf> {
     // Use ~/.config on both macOS and Linux so the file is easy to find.
     let base = std::env::var_os("XDG_CONFIG_HOME")
