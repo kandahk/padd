@@ -34,6 +34,12 @@ pub struct Router {
     /// What the user has typed on the current shell line, as far as we can
     /// tell. None once something we can't follow (Tab, arrows) happened.
     typed: Option<Vec<u8>>,
+    /// An escape sequence that arrived on a fresh line, held back until we
+    /// know whether it starts a paste.
+    esc_buf: Vec<u8>,
+    /// A bracketed-paste start marker is held: if the paste begins with `#`
+    /// it becomes a request, otherwise the marker goes on to the shell.
+    paste_pending: bool,
 }
 
 impl Default for Router {
@@ -44,6 +50,8 @@ impl Default for Router {
             hash: None,
             esc: Esc::None,
             typed: Some(Vec::new()),
+            esc_buf: Vec::new(),
+            paste_pending: false,
         }
     }
 }
@@ -99,6 +107,9 @@ impl Esc {
     }
 }
 
+/// Bracketed paste markers, sent around pasted text when the shell asks.
+const PASTE_START: &[u8] = b"\x1b[200~";
+
 /// Save the cursor before drawing a `#` line, so we can wipe it, wrapped or not.
 const SAVE: &[u8] = b"\x1b7";
 const RESTORE_CLEAR: &[u8] = b"\x1b8\x1b[J";
@@ -116,24 +127,50 @@ impl Router {
             return;
         }
         let Some(held) = self.held.as_mut() else {
+            if self.paste_pending {
+                self.paste_pending = false;
+                if b == b'#' {
+                    // A pasted "# ..." request: the paste never reaches the shell.
+                    self.start_hash(out);
+                    return;
+                }
+                out.push(Action::Forward(PASTE_START.to_vec()));
+                self.at_line_start = false;
+                self.typed = None;
+            }
+            let buffering = !self.esc_buf.is_empty()
+                || (b == 0x1b && self.esc == Esc::None && self.at_line_start && !passthrough);
             match self.esc.step(b) {
                 EscStep::NotEscape => {}
-                EscStep::Inside | EscStep::EndReply => {
-                    out.push(Action::Forward(vec![b]));
+                EscStep::Inside => {
+                    if buffering {
+                        self.esc_buf.push(b);
+                    } else {
+                        out.push(Action::Forward(vec![b]));
+                    }
+                    return;
+                }
+                EscStep::EndReply => {
+                    let mut seq = std::mem::take(&mut self.esc_buf);
+                    seq.push(b);
+                    out.push(Action::Forward(seq));
                     return;
                 }
                 EscStep::EndKey => {
+                    let mut seq = std::mem::take(&mut self.esc_buf);
+                    seq.push(b);
+                    if buffering && seq == PASTE_START {
+                        self.paste_pending = true;
+                        return;
+                    }
                     self.at_line_start = false;
                     self.typed = None;
-                    out.push(Action::Forward(vec![b]));
+                    out.push(Action::Forward(seq));
                     return;
                 }
             }
             if b == b'#' && self.at_line_start && !passthrough {
-                self.hash = Some(Vec::new());
-                let mut e = SAVE.to_vec();
-                e.extend_from_slice(b"\x1b[36m#");
-                out.push(Action::Echo(e));
+                self.start_hash(out);
             } else if b == b'/' && self.at_line_start && !passthrough {
                 self.held = Some("/".into());
                 out.push(Action::Echo(b"/".to_vec()));
@@ -205,6 +242,26 @@ impl Router {
 }
 
 impl Router {
+    fn start_hash(&mut self, out: &mut Vec<Action>) {
+        self.hash = Some(Vec::new());
+        let mut e = SAVE.to_vec();
+        e.extend_from_slice(b"\x1b[36m#");
+        out.push(Action::Echo(e));
+    }
+
+    /// Call after each read: sends on anything held back that turned out to
+    /// be incomplete (a lone Escape key, a paste marker with nothing after).
+    pub fn flush(&mut self, out: &mut Vec<Action>) {
+        if !self.esc_buf.is_empty() {
+            out.push(Action::Forward(std::mem::take(&mut self.esc_buf)));
+        }
+        if self.paste_pending {
+            self.paste_pending = false;
+            self.at_line_start = false;
+            out.push(Action::Forward(PASTE_START.to_vec()));
+        }
+    }
+
     /// Keeps `typed` in step with a byte going to the shell.
     fn track(&mut self, b: u8, passthrough: bool, out: &mut Vec<Action>) {
         match b {
@@ -223,6 +280,20 @@ impl Router {
                             break;
                         }
                     }
+                    // Deleted back to an empty line: `#` works again.
+                    self.at_line_start = t.is_empty();
+                }
+            }
+            0x17 => {
+                // Ctrl-W deletes the previous word.
+                if let Some(t) = self.typed.as_mut() {
+                    while t.last() == Some(&b' ') {
+                        t.pop();
+                    }
+                    while t.last().is_some_and(|c| *c != b' ') {
+                        t.pop();
+                    }
+                    self.at_line_start = t.is_empty();
                 }
             }
             b if b >= 0x20 => {
@@ -431,6 +502,59 @@ mod tests {
             r.feed(b, true, &mut acts);
         }
         assert!(!acts.iter().any(|a| matches!(a, Action::Submitted(_))));
+    }
+
+    fn asks_chunked(chunks: &[&[u8]]) -> (Vec<String>, Vec<u8>) {
+        let mut r = Router::default();
+        let mut acts = vec![];
+        for chunk in chunks {
+            for &b in *chunk {
+                r.feed(b, false, &mut acts);
+            }
+            r.flush(&mut acts);
+        }
+        let mut asks = vec![];
+        let mut fwd = vec![];
+        for a in acts {
+            match a {
+                Action::Ask(s) => asks.push(s),
+                Action::Forward(b) => fwd.extend(b),
+                _ => {}
+            }
+        }
+        (asks, fwd)
+    }
+
+    #[test]
+    fn pasted_hash_request_is_caught() {
+        let (a, fwd) = asks_chunked(&[b"\x1b[200~# 5 largest files\x1b[201~", b"\r"]);
+        assert_eq!(a, vec!["5 largest files"]);
+        assert!(fwd.is_empty(), "nothing should reach the shell: {fwd:?}");
+    }
+
+    #[test]
+    fn other_pastes_reach_the_shell_unchanged() {
+        let paste: &[u8] = b"\x1b[200~ls -la\x1b[201~";
+        let (a, fwd) = asks_chunked(&[paste]);
+        assert!(a.is_empty());
+        assert_eq!(fwd, paste);
+        // A lone Escape at a fresh prompt is passed on at the end of the read.
+        let (_, fwd) = asks_chunked(&[b"\x1b"]);
+        assert_eq!(fwd, b"\x1b");
+        // Arrow keys still arrive intact.
+        let (_, fwd) = asks_chunked(&[b"\x1b[A"]);
+        assert_eq!(fwd, b"\x1b[A");
+    }
+
+    #[test]
+    fn hash_works_after_deleting_back_to_empty() {
+        let (a, _) = asks(b"x\x7f# list files\r");
+        assert_eq!(a, vec!["list files"]);
+        let (a, _) = asks(b"git sta\x17\x17# list files\r");
+        assert_eq!(a, vec!["list files"]);
+        // Not empty yet: # goes to the shell.
+        let (a, _) = asks(b"ab\x7f#x\r");
+        assert!(a.is_empty());
     }
 
     #[test]

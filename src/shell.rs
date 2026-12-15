@@ -426,6 +426,7 @@ pub fn run() -> Result<i32> {
             for &b in &buf[..n] {
                 router.feed(b, passthrough, &mut actions);
             }
+            router.flush(&mut actions);
             // Merge consecutive forwards so pastes reach the shell in one write.
             let mut pending = Vec::new();
             for a in actions.drain(..) {
