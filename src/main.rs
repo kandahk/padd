@@ -1,8 +1,10 @@
+mod ai;
 mod config;
 mod input;
 mod llm;
 mod login;
 mod providers;
+mod risk;
 mod secrets;
 mod shell;
 
@@ -52,7 +54,7 @@ fn main() -> Result<()> {
             }
             if let Some(cfg) = config::load()? {
                 println!(
-                    "padd is running your shell ({} · {}). AI commands with `#` are coming soon. Type `exit` to leave padd.",
+                    "padd is running your shell ({} · {}). Start a line with # to ask in plain English, or /help. Type `exit` to leave.",
                     cfg.provider.label(),
                     cfg.model
                 );
