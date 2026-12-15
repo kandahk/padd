@@ -1,0 +1,44 @@
+use crate::providers::ProviderKind;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub provider: ProviderKind,
+    pub model: String,
+    /// Overrides the provider's default API address (required for Ollama).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+pub fn dir() -> Result<PathBuf> {
+    // Use ~/.config on both macOS and Linux so the file is easy to find.
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+        .context("could not find your home directory")?;
+    Ok(base.join("padd"))
+}
+
+pub fn path() -> Result<PathBuf> {
+    Ok(dir()?.join("config.toml"))
+}
+
+pub fn load() -> Result<Option<Config>> {
+    let p = path()?;
+    if !p.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    let cfg = toml::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
+    Ok(Some(cfg))
+}
+
+pub fn save(cfg: &Config) -> Result<()> {
+    std::fs::create_dir_all(dir()?)?;
+    let p = path()?;
+    std::fs::write(&p, toml::to_string_pretty(cfg)?)
+        .with_context(|| format!("writing {}", p.display()))?;
+    Ok(())
+}
