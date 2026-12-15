@@ -39,6 +39,7 @@ padd status             # show provider, model and config path
 Inside padd, at the start of a line:
 
 - `# <request>` turns plain English into a command. Follow-ups work: after `# find big log files`, try `# now delete the ones older than a week`.
+- `#? <request>` does the same, but explains the command and asks before running it. Any risky command prompt also takes `?` to explain first.
 - `/fix` asks the AI to fix the last command that went wrong, using what it printed
 - `/autocomplete` turns AI autocomplete on or off. When you pause while typing and there's no history match, padd asks the AI how to finish the line and shows it in grey. Right arrow or End accepts it.
 - `/new` starts fresh, so `#` forgets your earlier requests (it also forgets after 30 minutes)
@@ -52,6 +53,8 @@ padd # 5 largest files here          # shows the command, then runs it
 padd run -p list open ports          # -p / --print: print the command only
 padd run -y clean up old log files   # -y / --yes: allow risky commands without asking
 ```
+
+At the prompt for a risky command, answer `?` to get an explanation before deciding.
 
 In bash, `#` starts a comment, so quote it (`padd "# list files"`) or use `padd run ...`. zsh passes it through as is.
 
