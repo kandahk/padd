@@ -15,20 +15,44 @@ pub fn is_ready() -> Result<bool> {
     Ok(true)
 }
 
-pub fn run() -> Result<Config> {
+/// Cleans a pasted API key. Terminals wrap pastes in bracketed-paste
+/// markers (ESC[200~ ... ESC[201~) when the shell asked for them, and those
+/// can land inside the key, which then breaks the HTTP header.
+pub fn clean_key(raw: &str) -> String {
+    raw.replace("\x1b[200~", "")
+        .replace("\x1b[201~", "")
+        .replace("[200~", "")
+        .replace("[201~", "")
+        .chars()
+        .filter(|c| c.is_ascii_graphic())
+        .collect()
+}
+
+/// Asks for provider, key and model. Returns None if the user pressed Esc
+/// (or left the key empty), in which case nothing is changed.
+pub fn run() -> Result<Option<Config>> {
     let theme = ColorfulTheme::default();
-    let labels: Vec<&str> = ProviderKind::ALL.iter().map(|p| p.label()).collect();
     let current = config::load().ok().flatten();
+    let labels: Vec<String> = ProviderKind::ALL
+        .iter()
+        .map(|p| match &current {
+            Some(c) if c.provider == *p => format!("{}  (current · {})", p.label(), c.model),
+            _ => p.label().to_string(),
+        })
+        .collect();
     let default = current
         .as_ref()
         .and_then(|c| ProviderKind::ALL.iter().position(|p| *p == c.provider))
         .unwrap_or(0);
 
-    let idx = Select::with_theme(&theme)
-        .with_prompt("Which AI provider do you want to use?")
+    let Some(idx) = Select::with_theme(&theme)
+        .with_prompt("Which AI provider do you want to use? (Esc to cancel)")
         .items(&labels)
         .default(default)
-        .interact()?;
+        .interact_opt()?
+    else {
+        return Ok(None);
+    };
     let kind = ProviderKind::ALL[idx];
 
     let base_url = if kind == ProviderKind::Ollama {
@@ -36,7 +60,7 @@ pub fn run() -> Result<Config> {
             .with_prompt("Ollama address")
             .default(kind.default_base_url().to_string())
             .interact_text()?;
-        Some(url)
+        Some(url.trim().to_string())
     } else {
         None
     };
@@ -45,21 +69,22 @@ pub fn run() -> Result<Config> {
         .unwrap_or_else(|| kind.default_base_url().to_string());
 
     // Switching back to a provider used before: offer the saved key.
-    let mut saved = if kind.needs_key() {
-        secrets::get(kind.id())?.filter(|_| {
-            Confirm::with_theme(&theme)
-                .with_prompt(format!("Use your saved {} key?", kind.label()))
-                .default(true)
-                .interact()
-                .unwrap_or(false)
-        })
-    } else {
-        None
-    };
+    let mut saved = None;
+    if kind.needs_key()
+        && let Some(k) = secrets::get(kind.id())?
+    {
+        match Confirm::with_theme(&theme)
+            .with_prompt(format!("Use your saved {} key?", kind.label()))
+            .default(true)
+            .interact_opt()?
+        {
+            None => return Ok(None),
+            Some(true) => saved = Some(k),
+            Some(false) => {}
+        }
+    }
 
-    let mut attempts = 0;
     let (key, models) = loop {
-        attempts += 1;
         let key = if let Some(k) = saved.take() {
             Some(k)
         } else if kind.needs_key() {
@@ -67,9 +92,14 @@ pub fn run() -> Result<Config> {
                 println!("  Get a key at {url}");
             }
             let k = Password::with_theme(&theme)
-                .with_prompt(format!("{} API key", kind.label()))
+                .with_prompt(format!("{} API key (leave empty to cancel)", kind.label()))
+                .allow_empty_password(true)
                 .interact()?;
-            Some(k.trim().to_string())
+            let k = clean_key(&k);
+            if k.is_empty() {
+                return Ok(None);
+            }
+            Some(k)
         } else {
             None
         };
@@ -83,31 +113,32 @@ pub fn run() -> Result<Config> {
             Err(e) => {
                 println!("failed: {e:#}");
                 if !kind.needs_key() {
-                    bail!(
-                        "is Ollama running? Start it with `ollama serve`, then run `padd login`."
-                    );
+                    bail!("is Ollama running? Start it with `ollama serve`, then try again.");
                 }
-                if attempts >= 3 {
-                    bail!(
-                        "could not connect to {}. Run `padd login` to try again.",
-                        kind.label()
-                    );
-                }
+                // Loop to ask for the key again; an empty key cancels.
             }
         }
     };
 
     if models.is_empty() {
         if kind == ProviderKind::Ollama {
-            bail!("Ollama has no models yet. Run `ollama pull <model>` and then `padd login`.");
+            bail!("Ollama has no models yet. Run `ollama pull <model>` and then try again.");
         }
         bail!("{} returned no models for this key.", kind.label());
     }
-    let model_idx = FuzzySelect::with_theme(&theme)
-        .with_prompt("Model (type to filter; a fast one is best for commands)")
+    let default_model = current
+        .as_ref()
+        .filter(|c| c.provider == kind)
+        .and_then(|c| models.iter().position(|m| *m == c.model))
+        .unwrap_or_else(|| providers::default_model_index(kind, &models));
+    let Some(model_idx) = FuzzySelect::with_theme(&theme)
+        .with_prompt("Model (type to filter, Esc to cancel; a fast one is best for commands)")
         .items(&models)
-        .default(providers::default_model_index(kind, &models))
-        .interact()?;
+        .default(default_model)
+        .interact_opt()?
+    else {
+        return Ok(None);
+    };
 
     if let Some(k) = &key {
         match secrets::set(kind.id(), k)? {
@@ -128,7 +159,19 @@ pub fn run() -> Result<Config> {
     };
     config::save(&cfg)?;
     println!("  Using {} with {}.", kind.label(), cfg.model);
-    Ok(cfg)
+    Ok(Some(cfg))
+}
+
+/// Says what stayed in place after a cancelled login.
+pub fn print_cancelled() {
+    match config::load().ok().flatten() {
+        Some(c) => println!(
+            "  Cancelled. Still using {} with {}.",
+            c.provider.label(),
+            c.model
+        ),
+        None => println!("  Cancelled."),
+    }
 }
 
 pub fn logout() -> Result<()> {
@@ -166,4 +209,17 @@ pub fn status() -> Result<()> {
     }
     println!("Config:   {}", config::path()?.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_key;
+
+    #[test]
+    fn strips_paste_markers_and_whitespace() {
+        assert_eq!(clean_key("\x1b[200~sk-abc123\x1b[201~"), "sk-abc123");
+        assert_eq!(clean_key("[200~sk-abc123[201~\n"), "sk-abc123");
+        assert_eq!(clean_key("  sk-abc 123\t"), "sk-abc123");
+        assert_eq!(clean_key(""), "");
+    }
 }

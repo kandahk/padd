@@ -60,7 +60,9 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Login) => {
-            login::run()?;
+            if login::run()?.is_none() {
+                login::print_cancelled();
+            }
         }
         Some(Command::Ask { question }) => ask(&question.join(" "))?,
         Some(Command::Logout) => login::logout()?,
@@ -91,7 +93,10 @@ fn main() -> Result<()> {
             // First run, or credentials missing: ask the user to log in.
             if !login::is_ready()? {
                 println!("Welcome to padd. Let's connect an AI provider first.\n");
-                login::run()?;
+                if login::run()?.is_none() {
+                    println!("padd needs a provider to work. Run `padd` again when you're ready.");
+                    return Ok(());
+                }
                 println!();
             }
             if let Some(cfg) = config::load()? {

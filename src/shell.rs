@@ -57,8 +57,13 @@ fn run_command(cmd: &str, writer: &mut dyn Write) {
     println!();
     match cmd {
         "/provider" => {
-            if let Err(e) = crate::login::run() {
-                println!("  {e:#}");
+            // Turn off bracketed paste while we prompt, so pasted keys arrive
+            // clean; the shell turns it back on at its next prompt.
+            print!("\x1b[?2004l");
+            match crate::login::run() {
+                Ok(Some(_)) => {}
+                Ok(None) => crate::login::print_cancelled(),
+                Err(e) => println!("  {e:#}"),
             }
         }
         _ => {
