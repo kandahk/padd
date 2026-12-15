@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>padd: plain English for your terminal</title>
+<title>padd: make your terminal agentic</title>
 <meta name="description" content="padd is an open-source AI terminal companion. Start a line with # and say what you want. Bring your own Anthropic, OpenAI, OpenCode or Ollama key.">
-<meta property="og:title" content="padd: plain English for your terminal">
+<meta property="og:title" content="padd: make your terminal agentic">
 <meta property="og:description" content="Start a line with # and say what you want. Open source, bring your own key, macOS and Linux.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2311151c'/><text x='8' y='23' font-family='monospace' font-size='20' fill='%2367e8f9'>#</text></svg>">
 <style>
@@ -49,6 +49,8 @@
     font-weight: 700;
   }
   h1 code { font-family: var(--mono); color: var(--cyan); font-weight: 600; }
+  .kicker { font-size: 22px; margin: 0 0 14px; color: var(--text); }
+  .kicker code { font-family: var(--mono); color: var(--cyan); }
   .lede { font-size: 19px; color: var(--muted); max-width: 620px; margin: 0 0 30px; }
 
   .install { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
@@ -118,7 +120,8 @@
   </nav>
 
   <header>
-    <h1>Start a line with <code>#</code>.<br>Say what you want.</h1>
+    <h1>Make your terminal agentic.</h1>
+    <p class="kicker">Start a line with <code>#</code> and say what you want.</p>
     <p class="lede">padd runs your own shell and turns plain English into commands. It runs safe ones straight away and asks before anything risky. Open source, and it uses your own AI key.</p>
     <div class="install" id="install">
       <div class="cmd"><span class="p">$</span><span id="c1">brew install kandahk/padd/padd</span><button data-copy="c1">Copy</button></div>
