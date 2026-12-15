@@ -1,7 +1,7 @@
 use crate::config::{self, Config};
 use crate::providers::{self, ProviderKind};
 use crate::secrets::{self, Stored};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use dialoguer::{Confirm, FuzzySelect, Input, Password, Select, theme::ColorfulTheme};
 
 /// True when a provider is configured and (if it needs one) its key is saved.
@@ -28,76 +28,128 @@ pub fn clean_key(raw: &str) -> String {
         .collect()
 }
 
+/// What happened in one provider's setup.
+enum Setup {
+    Done(Config),
+    /// Go back to the provider list.
+    Back,
+    Cancel,
+}
+
 /// Asks for provider, key and model. Returns None if the user pressed Esc
-/// (or left the key empty), in which case nothing is changed.
+/// (or left the key empty), in which case nothing is changed. A failed
+/// check never ends the flow: the user can retry, pick another provider or
+/// cancel.
 pub fn run() -> Result<Option<Config>> {
     let theme = ColorfulTheme::default();
     let current = config::load().ok().flatten();
-    let labels: Vec<String> = ProviderKind::ALL
-        .iter()
-        .map(|p| match &current {
-            Some(c) if c.provider == *p => format!("{}  (current · {})", p.label(), c.model),
-            _ => p.label().to_string(),
-        })
-        .collect();
-    let default = current
-        .as_ref()
-        .and_then(|c| ProviderKind::ALL.iter().position(|p| *p == c.provider))
-        .unwrap_or(0);
+    let mut last_choice = None;
+    loop {
+        let labels: Vec<String> = ProviderKind::ALL
+            .iter()
+            .map(|p| match &current {
+                Some(c) if c.provider == *p => format!("{}  (current · {})", p.label(), c.model),
+                _ => p.label().to_string(),
+            })
+            .collect();
+        let default = last_choice
+            .or_else(|| {
+                current
+                    .as_ref()
+                    .and_then(|c| ProviderKind::ALL.iter().position(|p| *p == c.provider))
+            })
+            .unwrap_or(0);
+        let Some(idx) = Select::with_theme(&theme)
+            .with_prompt("Which AI provider do you want to use? (Esc to cancel)")
+            .items(&labels)
+            .default(default)
+            .interact_opt()?
+        else {
+            return Ok(None);
+        };
+        last_choice = Some(idx);
+        match setup(ProviderKind::ALL[idx], current.as_ref(), &theme)? {
+            Setup::Done(cfg) => return Ok(Some(cfg)),
+            Setup::Back => continue,
+            Setup::Cancel => return Ok(None),
+        }
+    }
+}
 
-    let Some(idx) = Select::with_theme(&theme)
-        .with_prompt("Which AI provider do you want to use? (Esc to cancel)")
-        .items(&labels)
-        .default(default)
-        .interact_opt()?
-    else {
-        return Ok(None);
-    };
-    let kind = ProviderKind::ALL[idx];
+/// After a failure: try again, go back to the provider list, or cancel.
+/// `extra` adds options before "Pick another provider"; returns the index
+/// among them, or Err(setup) for back/cancel.
+fn after_failure(theme: &ColorfulTheme, extra: &[&str]) -> Result<Result<usize, Setup>> {
+    let mut items: Vec<&str> = extra.to_vec();
+    items.push("Pick another provider");
+    items.push("Cancel");
+    let choice = Select::with_theme(theme)
+        .with_prompt("What now?")
+        .items(&items)
+        .default(0)
+        .interact_opt()?;
+    Ok(match choice {
+        Some(i) if i < extra.len() => Ok(i),
+        Some(i) if i == extra.len() => Err(Setup::Back),
+        _ => Err(Setup::Cancel),
+    })
+}
 
-    let base_url = if kind == ProviderKind::Ollama {
-        let url: String = Input::with_theme(&theme)
-            .with_prompt("Ollama address")
-            .default(kind.default_base_url().to_string())
-            .interact_text()?;
-        Some(url.trim().to_string())
-    } else {
-        None
-    };
-    let effective_url = base_url
-        .clone()
-        .unwrap_or_else(|| kind.default_base_url().to_string());
+fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) -> Result<Setup> {
+    let same = current.filter(|c| c.provider == kind);
+
+    let mut base_url = None;
+    let mut ask_address = kind == ProviderKind::Ollama;
 
     // Switching back to a provider used before: offer the saved key.
     let mut saved = None;
     if kind.needs_key()
-        && let Some(k) = secrets::get(kind.id())?
+        && let Some(k) = secrets::get(kind.id()).unwrap_or_else(|e| {
+            println!("  Could not read the saved key: {e:#}");
+            None
+        })
     {
-        match Confirm::with_theme(&theme)
+        match Confirm::with_theme(theme)
             .with_prompt(format!("Use your saved {} key?", kind.label()))
             .default(true)
             .interact_opt()?
         {
-            None => return Ok(None),
+            None => return Ok(Setup::Cancel),
             Some(true) => saved = Some(k),
             Some(false) => {}
         }
     }
 
     let (key, models) = loop {
+        if ask_address {
+            let start = base_url
+                .clone()
+                .or_else(|| same.and_then(|c| c.base_url.clone()))
+                .unwrap_or_else(|| kind.default_base_url().to_string());
+            let url: String = Input::with_theme(theme)
+                .with_prompt("Ollama address")
+                .default(start)
+                .interact_text()?;
+            base_url = Some(providers::normalize_base_url(kind, &url));
+            ask_address = false;
+        }
+        let effective_url = base_url
+            .clone()
+            .unwrap_or_else(|| kind.default_base_url().to_string());
+
         let key = if let Some(k) = saved.take() {
             Some(k)
         } else if kind.needs_key() {
             if let Some(url) = kind.key_url() {
                 println!("  Get a key at {url}");
             }
-            let k = Password::with_theme(&theme)
+            let k = Password::with_theme(theme)
                 .with_prompt(format!("{} API key (leave empty to cancel)", kind.label()))
                 .allow_empty_password(true)
                 .interact()?;
             let k = clean_key(&k);
             if k.is_empty() {
-                return Ok(None);
+                return Ok(Setup::Cancel);
             }
             Some(k)
         } else {
@@ -106,47 +158,64 @@ pub fn run() -> Result<Option<Config>> {
         print!("  Checking with {}... ", kind.label());
         let _ = std::io::Write::flush(&mut std::io::stdout());
         match providers::verify(kind, &effective_url, key.as_deref()) {
-            Ok(models) => {
+            Ok(models) if !models.is_empty() => {
                 println!("ok");
                 break (key, models);
             }
+            Ok(_) => {
+                println!("no models found.");
+                if kind == ProviderKind::Ollama {
+                    println!(
+                        "  Ollama has no models yet. In another terminal, run `ollama pull llama3.2`."
+                    );
+                } else {
+                    println!("  {} returned no models for this key.", kind.label());
+                }
+                match after_failure(theme, &["Check again"])? {
+                    Ok(_) => saved = key,
+                    Err(s) => return Ok(s),
+                }
+            }
             Err(e) => {
                 println!("failed: {e:#}");
-                if !kind.needs_key() {
-                    bail!("is Ollama running? Start it with `ollama serve`, then try again.");
+                if kind == ProviderKind::Ollama {
+                    println!(
+                        "  Is Ollama running? Open the Ollama app, or run `ollama serve` in another terminal."
+                    );
+                    match after_failure(theme, &["Try again", "Change the address"])? {
+                        Ok(0) => {}
+                        Ok(_) => ask_address = true,
+                        Err(s) => return Ok(s),
+                    }
                 }
-                // Loop to ask for the key again; an empty key cancels.
+                // With a key: ask for it again; an empty key cancels.
             }
         }
     };
 
-    if models.is_empty() {
-        if kind == ProviderKind::Ollama {
-            bail!("Ollama has no models yet. Run `ollama pull <model>` and then try again.");
-        }
-        bail!("{} returned no models for this key.", kind.label());
-    }
-    let default_model = current
-        .as_ref()
-        .filter(|c| c.provider == kind)
+    let default_model = same
         .and_then(|c| models.iter().position(|m| *m == c.model))
         .unwrap_or_else(|| providers::default_model_index(kind, &models));
-    let Some(model_idx) = FuzzySelect::with_theme(&theme)
+    let Some(model_idx) = FuzzySelect::with_theme(theme)
         .with_prompt("Model (type to filter, Esc to cancel; a fast one is best for commands)")
         .items(&models)
         .default(default_model)
         .interact_opt()?
     else {
-        return Ok(None);
+        return Ok(Setup::Cancel);
     };
 
     if let Some(k) = &key {
-        match secrets::set(kind.id(), k)? {
-            Stored::Keychain => println!("  Key saved to your system keychain."),
-            Stored::File(p) => println!(
+        match secrets::set(kind.id(), k) {
+            Ok(Stored::Keychain) => println!("  Key saved to your system keychain."),
+            Ok(Stored::File(p)) => println!(
                 "  No system keychain found, so the key was saved to {} (readable only by you).",
                 p.display()
             ),
+            Err(e) => {
+                println!("  Could not save the key: {e:#}");
+                return Ok(Setup::Cancel);
+            }
         }
     }
 
@@ -155,12 +224,12 @@ pub fn run() -> Result<Option<Config>> {
         model: models[model_idx].clone(),
         base_url,
         // Keep the user's choice when switching providers.
-        suggestions: current.as_ref().is_none_or(|c| c.suggestions),
-        ai_autocomplete: current.as_ref().is_some_and(|c| c.ai_autocomplete),
+        suggestions: current.is_none_or(|c| c.suggestions),
+        ai_autocomplete: current.is_some_and(|c| c.ai_autocomplete),
     };
     config::save(&cfg)?;
     println!("  Using {} with {}.", kind.label(), cfg.model);
-    Ok(Some(cfg))
+    Ok(Setup::Done(cfg))
 }
 
 /// Says what stayed in place after a cancelled login.

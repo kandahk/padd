@@ -91,21 +91,32 @@ fn main() -> Result<()> {
             std::process::exit(oneoff::run(&request, &opts)?);
         }
         None => {
-            // First run, or credentials missing: ask the user to log in.
-            if !login::is_ready()? {
+            // First run, or credentials missing: offer to log in. padd starts
+            // either way, so a failed or skipped login never ends it.
+            let ready = login::is_ready().unwrap_or_else(|e| {
+                println!("padd: {e:#}");
+                false
+            });
+            if !ready {
                 println!("Welcome to padd. Let's connect an AI provider first.\n");
-                if login::run()?.is_none() {
-                    println!("padd needs a provider to work. Run `padd` again when you're ready.");
-                    return Ok(());
+                match login::run() {
+                    Ok(Some(_)) => println!(),
+                    Ok(None) => println!("  Skipped for now.\n"),
+                    Err(e) => println!("  padd: {e:#}\n"),
                 }
-                println!();
             }
-            if let Some(cfg) = config::load()? {
-                println!(
+            match config::load() {
+                Ok(Some(cfg)) if login::is_ready().unwrap_or(false) => println!(
                     "padd is running your shell ({} · {}). Start a line with # to ask in plain English, or /help. Type `exit` to leave.",
                     cfg.provider.label(),
                     cfg.model
-                );
+                ),
+                Ok(_) => println!(
+                    "padd is running your shell, but no AI provider is set yet. Type /provider to set one. Type `exit` to leave."
+                ),
+                Err(e) => println!(
+                    "padd is running your shell, but its settings couldn't be read ({e:#}). Type /provider to set them again."
+                ),
             }
             let code = shell::run()?;
             std::process::exit(code);

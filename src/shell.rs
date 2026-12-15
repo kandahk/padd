@@ -577,7 +577,31 @@ fn ghost_painter(ghost: Arc<Mutex<Ghost>>) {
     }
 }
 
+/// A bug in padd should never take the user's shell down with it: report
+/// it and keep going.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("{info}");
+        debug_log(&format!("panic: {msg}"));
+        say(&format!(
+            "\r\n\x1b[31mpadd hit a bug ({msg}). Your shell is still running. \
+             Please report it at https://github.com/kandahk/padd/issues\x1b[0m\r\n"
+        ));
+    }));
+}
+
+/// Runs a padd action, turning a panic into a message instead of a crash.
+fn guarded(what: &str, writer: &mut dyn Write, f: impl FnOnce(&mut dyn Write)) {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *writer))).is_ok();
+    if !ok {
+        debug_log(&format!("{what} panicked"));
+        let _ = terminal::enable_raw_mode();
+        send(writer, b"\r");
+    }
+}
+
 pub fn run() -> Result<i32> {
+    install_panic_hook();
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let pty = native_pty_system();
     let pair = pty
@@ -732,7 +756,7 @@ pub fn run() -> Result<i32> {
                                     session: &mut session,
                                     tail: &tail,
                                 };
-                                handle_fix(&mut writer, &mut cx);
+                                guarded("/fix", &mut writer, |w| handle_fix(w, &mut cx));
                             }
                             Action::Run("/new") => {
                                 session.turns.clear();
@@ -742,10 +766,14 @@ pub fn run() -> Result<i32> {
                                 send(&mut writer, b"\r");
                             }
                             Action::Run("/autocomplete") => {
-                                toggle_ai_autocomplete(&ai_on);
-                                send(&mut writer, b"\r");
+                                guarded("/autocomplete", &mut writer, |w| {
+                                    toggle_ai_autocomplete(&ai_on);
+                                    send(w, b"\r");
+                                });
                             }
-                            Action::Run(c) => run_command(c, &mut writer),
+                            Action::Run(c) => {
+                                guarded(c, &mut writer, |w| run_command(c, w));
+                            }
                             Action::Ask(q) => {
                                 let mut cx = Ctx {
                                     shell: &shell,
@@ -758,7 +786,9 @@ pub fn run() -> Result<i32> {
                                     Some(rest) => (true, rest.trim()),
                                     None => (false, q.as_str()),
                                 };
-                                handle_ask(q, q, explain, &mut writer, &mut cx);
+                                guarded("#", &mut writer, |w| {
+                                    handle_ask(q, q, explain, w, &mut cx)
+                                });
                             }
                             Action::Submitted(line) => history.add(&line),
                             Action::Entered(line) => {
