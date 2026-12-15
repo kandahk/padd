@@ -5,40 +5,76 @@ An AI-assisted terminal for macOS and Linux. Bring your own key.
 padd runs your normal shell and adds an AI layer on top:
 
 - **`#` plain English to commands**: type `# find files over 1GB in Downloads` at the start of a line and padd turns it into a command. Safe commands run straight away. Risky ones (`rm -rf`, `sudo`, `dd`, `curl | sh`, writes to system folders, `git push --force` and so on) show the command and ask `[y]es, [e]dit, [N]o`. Ctrl-C cancels while it's thinking.
-- **Autocomplete** (coming in step 4): suggestions from your history, with optional AI suggestions.
+- **One-off and headless use**: `padd # 5 largest files here` works from any shell or script, without starting padd.
+- **Autocomplete from your history**: grey suggestions appear as you type. Press → (Right arrow) or End to accept.
 - **Your provider, your key**: Anthropic, OpenAI, OpenCode Zen, or local models through Ollama.
 
-## Status
+## Install
 
-Early development. What works today:
-
-- `#` requests, with the risky-command check described above. padd sends the model your request, OS, shell, current folder and the names of the visible files in it (never file contents or hidden files).
-
-- `padd` starts your `$SHELL` inside padd, so everything works as usual.
-- On first run, padd asks which provider to use, checks your key with a test call and lets you pick a model.
-- `padd ask "question"` streams an answer from your current model.
-- Type `/provider` at the start of a line inside padd to switch provider, model or key. Paths like `/usr/bin/...` still go straight to your shell.
-- Keys are stored in the macOS Keychain or the Linux Secret Service. If no keychain is available, they go in `~/.config/padd/credentials.toml`, readable only by you.
-
-## Install from source
+With Homebrew (once a release is published and the tap is set up):
 
 ```sh
-cargo install --git https://github.com/kandahk/padd
+brew install kandahk/padd/padd
+```
+
+From source (needs [Rust](https://rustup.rs)):
+
+```sh
+git clone https://github.com/kandahk/padd.git
+cd padd
+cargo install --path .
 ```
 
 ## Usage
 
 ```sh
-padd          # start (asks you to log in the first time)
-padd login    # choose or change provider and key (alias: padd provider)
-padd ask ...  # ask the current model a question
-padd logout   # remove the saved key
-padd status   # show provider, model and config path
+padd                    # start your shell inside padd (asks you to log in the first time)
+padd # <request>        # one-off: turn a request into a command and run it
+padd login              # choose or change provider and key (alias: padd provider)
+padd ask <question>     # ask the current model a question
+padd logout             # remove the saved key
+padd status             # show provider, model and config path
 ```
 
-Inside padd, type `/provider` or `/help` at the start of a line.
+Inside padd, at the start of a line:
 
-Settings live in `~/.config/padd/config.toml`.
+- `# <request>` turns plain English into a command
+- `/provider` switches provider, model or key
+- `/help` lists these
+
+### One-off and scripts
+
+```sh
+padd # 5 largest files here          # shows the command, then runs it
+padd run -p list open ports          # -p / --print: print the command only
+padd run -y clean up old log files   # -y / --yes: allow risky commands without asking
+```
+
+In bash, `#` starts a comment, so quote it (`padd "# list files"`) or use `padd run ...`. zsh passes it through as is.
+
+The command and any prompts go to stderr, so stdout only carries the command's output (or the command itself with `-p`). With no terminal attached, risky commands are refused unless you pass `--yes`, and padd exits with code 2. Otherwise the exit code is the command's own.
+
+## Privacy
+
+For `#` requests, padd sends your request, OS, shell, current folder and the names of the visible files in it to your chosen provider. It never sends file contents, hidden files or your history. Autocomplete runs locally from your shell's history file.
+
+Keys are stored in the macOS Keychain or the Linux Secret Service. If no keychain is available, they go in `~/.config/padd/credentials.toml`, readable only by you.
+
+## Settings
+
+Settings live in `~/.config/padd/config.toml`:
+
+```toml
+provider = "anthropic"
+model = "..."
+suggestions = true   # set to false if you already use zsh-autosuggestions or fish
+```
+
+Set `PADD_DEBUG=1` to log what the model replied and what padd sent to your shell in `~/.config/padd/debug.log`.
+
+## Releasing
+
+Push a tag like `v0.1.0`. The Release workflow builds macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64) binaries, attaches them to a GitHub release and generates a filled-in `padd.rb` Homebrew formula. Copy that file to `Formula/padd.rb` in a `kandahk/homebrew-padd` repository to publish the tap. Homebrew can only download from a public repository.
 
 ## License
 

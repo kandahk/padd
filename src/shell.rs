@@ -6,12 +6,14 @@ use crate::ai::{self, Reply};
 use crate::input::{Action, COMMANDS, Router};
 use crate::llm::Client;
 use crate::risk;
+use crate::suggest::History;
 use anyhow::{Context, Result};
 use crossterm::terminal;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn current_size() -> PtySize {
     let (cols, rows) = terminal::size().unwrap_or((80, 24));
@@ -220,6 +222,37 @@ fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Opt
     }
 }
 
+/// The grey suggestion drawn after the cursor.
+struct Ghost {
+    suffix: Option<String>,
+    /// When the suggestion was computed (after a keystroke).
+    since: Instant,
+    shown: bool,
+    last_output: Instant,
+}
+
+const ACCEPT_KEYS: [&[u8]; 4] = [b"\x1b[C", b"\x1bOC", b"\x1b[F", b"\x1bOF"];
+const MAX_GHOST_CHARS: usize = 60;
+
+/// Draws the suggestion once the shell has echoed the last key and gone quiet,
+/// so the grey text lands after what the shell drew.
+fn ghost_painter(ghost: Arc<Mutex<Ghost>>) {
+    loop {
+        std::thread::sleep(Duration::from_millis(15));
+        let Ok(mut g) = ghost.lock() else { return };
+        let Some(sfx) = g.suffix.clone() else {
+            continue;
+        };
+        let echoed =
+            g.last_output > g.since && g.last_output.elapsed() >= Duration::from_millis(20);
+        if g.shown || !(echoed || g.since.elapsed() >= Duration::from_millis(300)) {
+            continue;
+        }
+        say(&format!("\x1b7\x1b[2m{sfx}\x1b[0m\x1b8"));
+        g.shown = true;
+    }
+}
+
 pub fn run() -> Result<i32> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let pty = native_pty_system();
@@ -244,6 +277,20 @@ pub fn run() -> Result<i32> {
     let mut writer = pair.master.take_writer()?;
     let master = Arc::new(Mutex::new(pair.master));
     let alt_screen = Arc::new(AtomicBool::new(false));
+    let suggestions = crate::config::load()
+        .ok()
+        .flatten()
+        .is_none_or(|c| c.suggestions);
+    let ghost = Arc::new(Mutex::new(Ghost {
+        suffix: None,
+        since: Instant::now(),
+        shown: false,
+        last_output: Instant::now(),
+    }));
+    if suggestions {
+        let ghost = Arc::clone(&ghost);
+        std::thread::spawn(move || ghost_painter(ghost));
+    }
 
     terminal::enable_raw_mode()?;
     let _guard = RawGuard;
@@ -251,6 +298,7 @@ pub fn run() -> Result<i32> {
     // Shell output -> our terminal.
     let out = {
         let alt_screen = Arc::clone(&alt_screen);
+        let ghost = Arc::clone(&ghost);
         std::thread::spawn(move || {
             let mut stdout = std::io::stdout();
             let mut buf = [0u8; 8192];
@@ -260,21 +308,60 @@ pub fn run() -> Result<i32> {
                 }
                 let _ = stdout.flush();
                 update_alt_screen(&buf[..n], &alt_screen);
+                if let Ok(mut g) = ghost.lock() {
+                    g.last_output = Instant::now();
+                }
             }
         })
     };
 
     // Keyboard -> router -> shell (or a padd command).
+    let master_for_input = Arc::clone(&master);
     std::thread::spawn(move || {
         let mut stdout = std::io::stdout();
         let mut router = Router::default();
+        let mut history = if suggestions {
+            History::load(&shell)
+        } else {
+            History::empty()
+        };
         let mut buf = [0u8; 1024];
         let mut actions = Vec::new();
         while let Ok(n) = read_stdin(&mut buf) {
             if n == 0 {
                 break;
             }
-            let passthrough = alt_screen.load(Ordering::Relaxed);
+            // A program running in the foreground (python, ssh, a full-screen
+            // app) gets every key untouched.
+            let shell_in_front = match (
+                master_for_input
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.process_group_leader()),
+                shell_pid,
+            ) {
+                (Some(fg), Some(sh)) => fg as u32 == sh,
+                _ => true,
+            };
+            let passthrough = alt_screen.load(Ordering::Relaxed) || !shell_in_front;
+
+            // Right arrow or End takes the grey suggestion; any other key clears it.
+            if let Ok(mut g) = ghost.lock()
+                && g.shown
+            {
+                g.shown = false;
+                let sfx = g.suffix.take();
+                drop(g);
+                match sfx {
+                    Some(sfx) if ACCEPT_KEYS.contains(&&buf[..n]) => {
+                        router.accept(&sfx);
+                        send(&mut writer, sfx.as_bytes());
+                        continue;
+                    }
+                    _ => say("\x1b[J"),
+                }
+            }
+
             for &b in &buf[..n] {
                 router.feed(b, passthrough, &mut actions);
             }
@@ -296,9 +383,23 @@ pub fn run() -> Result<i32> {
                             }
                             Action::Run(c) => run_command(c, &mut writer),
                             Action::Ask(q) => handle_ask(&q, &mut writer, &shell, shell_pid),
+                            Action::Submitted(line) => history.add(&line),
                             Action::Forward(_) => unreachable!(),
                         }
                     }
+                }
+            }
+            // Work out the next suggestion before the keys reach the shell, so
+            // the painter waits for their echo.
+            if suggestions {
+                let next = router
+                    .typed()
+                    .filter(|_| !passthrough)
+                    .and_then(|t| history.suggest(&t).map(String::from))
+                    .map(|s| s.chars().take(MAX_GHOST_CHARS).collect::<String>());
+                if let Ok(mut g) = ghost.lock() {
+                    g.suffix = next;
+                    g.since = Instant::now();
                 }
             }
             if !pending.is_empty() && writer.write_all(&pending).is_err() {
