@@ -222,6 +222,63 @@ fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Opt
     }
 }
 
+/// Whether the shell, rather than a program it started, owns the terminal.
+/// The shell's process group can differ from its pid (login shells on
+/// macOS), so compare against both. If we can't tell, assume the shell.
+fn shell_is_foreground(fg: Option<libc::pid_t>, shell_pid: Option<u32>) -> bool {
+    let (Some(fg), Some(sh)) = (fg, shell_pid) else {
+        return true;
+    };
+    let sh = sh as libc::pid_t;
+    let sh_group = unsafe { libc::getpgid(sh) };
+    let result = fg == sh || (sh_group > 0 && fg == sh_group) || !is_descendant_group(fg, sh);
+    debug_log(&format!(
+        "foreground check: fg pgid={fg} shell pid={sh} shell pgid={sh_group} -> shell in front: {result}"
+    ));
+    result
+}
+
+/// True if the process `pid` was started (directly or not) by `ancestor`.
+/// Used so that only real jobs of the shell count as "a program in front".
+fn is_descendant_group(pid: libc::pid_t, ancestor: libc::pid_t) -> bool {
+    let mut p = pid;
+    for _ in 0..16 {
+        let Some(parent) = parent_pid(p) else {
+            return false;
+        };
+        if parent == ancestor {
+            return true;
+        }
+        if parent <= 1 {
+            return false;
+        }
+        p = parent;
+    }
+    false
+}
+
+fn parent_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // Field 4, after the ")" that ends the command name.
+        stat.rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    }
+}
+
 /// The grey suggestion drawn after the cursor.
 struct Ghost {
     suffix: Option<String>,
@@ -320,6 +377,7 @@ pub fn run() -> Result<i32> {
     std::thread::spawn(move || {
         let mut stdout = std::io::stdout();
         let mut router = Router::default();
+        let mut fg_cache: Option<(libc::pid_t, bool)> = None;
         let mut history = if suggestions {
             History::load(&shell)
         } else {
@@ -333,15 +391,18 @@ pub fn run() -> Result<i32> {
             }
             // A program running in the foreground (python, ssh, a full-screen
             // app) gets every key untouched.
-            let shell_in_front = match (
-                master_for_input
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.process_group_leader()),
-                shell_pid,
-            ) {
-                (Some(fg), Some(sh)) => fg as u32 == sh,
-                _ => true,
+            let fg = master_for_input
+                .lock()
+                .ok()
+                .and_then(|m| m.process_group_leader());
+            // Cached per foreground group, since the check may run `ps`.
+            let shell_in_front = match fg_cache {
+                Some((pid, ok)) if Some(pid) == fg => ok,
+                _ => {
+                    let ok = shell_is_foreground(fg, shell_pid);
+                    fg_cache = fg.map(|pid| (pid, ok));
+                    ok
+                }
             };
             let passthrough = alt_screen.load(Ordering::Relaxed) || !shell_in_front;
 
@@ -365,6 +426,7 @@ pub fn run() -> Result<i32> {
             for &b in &buf[..n] {
                 router.feed(b, passthrough, &mut actions);
             }
+            router.flush(&mut actions);
             // Merge consecutive forwards so pastes reach the shell in one write.
             let mut pending = Vec::new();
             for a in actions.drain(..) {
@@ -430,6 +492,28 @@ pub fn run() -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_check() {
+        let me = std::process::id();
+        // Unknown means the shell.
+        assert!(shell_is_foreground(None, Some(me)));
+        // The shell itself, or its own group, is in front.
+        assert!(shell_is_foreground(Some(me as libc::pid_t), Some(me)));
+        // A child of ours in front means a program is running.
+        let mut child = std::process::Command::new("sleep")
+            .arg("2")
+            .spawn()
+            .unwrap();
+        assert!(!shell_is_foreground(
+            Some(child.id() as libc::pid_t),
+            Some(me)
+        ));
+        let _ = child.kill();
+        let _ = child.wait();
+        // Some unrelated process (not our descendant) is not treated as a job.
+        assert!(shell_is_foreground(Some(1), Some(me)));
+    }
 
     #[test]
     fn detects_alt_screen() {
