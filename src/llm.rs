@@ -19,7 +19,6 @@ pub struct Message {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     User,
-    #[allow(dead_code)] // used for follow-up turns in step 3
     Assistant,
 }
 

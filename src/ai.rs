@@ -10,6 +10,17 @@ pub enum Reply {
     Note(String),
 }
 
+/// One earlier request and what padd answered, so a new request can refer
+/// back to it ("now only the big ones").
+#[derive(Clone)]
+pub struct Turn {
+    pub request: String,
+    pub reply: String,
+}
+
+/// How many earlier turns go with each request.
+pub const MAX_TURNS: usize = 6;
+
 pub struct Context {
     pub shell: String,
     pub cwd: Option<PathBuf>,
@@ -70,19 +81,24 @@ fn list_dir(dir: &Path) -> String {
 }
 
 pub fn system_prompt(ctx: &Context) -> String {
-    let shell = Path::new(&ctx.shell)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| ctx.shell.clone());
-    let mut s = format!(
+    format!(
         "You turn a request written in plain English into a single shell command.\n\
          Reply with the command only: no explanation, no markdown, no code fences, no leading $.\n\
          Use one line. Chain steps with && or pipes if needed.\n\
          Prefer standard tools that are already installed. Do not add sudo unless the request needs it.\n\
-         If the request is unclear, unsafe to guess, or not something a shell command can do, reply with a single line starting with \"# \" that briefly says why.\n\n\
-         Operating system: {}\nShell: {shell}\n",
-        os_name()
-    );
+         If the request is unclear, unsafe to guess, or not something a shell command can do, reply with a single line starting with \"# \" that briefly says why.\n\
+         Earlier requests from this session may come first. A new request can build on them (\"now only the big ones\", \"undo that\").\n\n{}",
+        system_prompt_context(ctx)
+    )
+}
+
+/// The machine facts every prompt shares: OS, shell, folder and its files.
+fn system_prompt_context(ctx: &Context) -> String {
+    let shell = Path::new(&ctx.shell)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ctx.shell.clone());
+    let mut s = format!("Operating system: {}\nShell: {shell}\n", os_name());
     if let Some(cwd) = &ctx.cwd {
         s.push_str(&format!("Current folder: {}\n", cwd.display()));
         let ls = list_dir(cwd);
@@ -114,12 +130,29 @@ pub fn clean(reply: &str) -> Reply {
     Reply::Command(t.to_string())
 }
 
-pub fn to_command(client: &Client, ctx: &Context, request: &str) -> Result<Reply> {
+pub fn to_command(
+    client: &Client,
+    ctx: &Context,
+    history: &[Turn],
+    request: &str,
+) -> Result<Reply> {
     let system = system_prompt(ctx);
-    let messages = [Message {
+    let start = history.len().saturating_sub(MAX_TURNS);
+    let mut messages = Vec::new();
+    for t in &history[start..] {
+        messages.push(Message {
+            role: Role::User,
+            content: t.request.clone(),
+        });
+        messages.push(Message {
+            role: Role::Assistant,
+            content: t.reply.clone(),
+        });
+    }
+    messages.push(Message {
         role: Role::User,
         content: request.to_string(),
-    }];
+    });
     let reply = client.stream(
         &Request {
             system: &system,
@@ -129,6 +162,22 @@ pub fn to_command(client: &Client, ctx: &Context, request: &str) -> Result<Reply
         &mut |_| {},
     )?;
     Ok(clean(&reply))
+}
+
+/// The request `/fix` sends: the command that went wrong and what the
+/// terminal showed after it.
+pub fn fix_request(cmd: Option<&str>, output: &str) -> String {
+    let what = match cmd {
+        Some(c) => format!("This command did not work: {c}\n"),
+        None => "The last command did not work.\n".to_string(),
+    };
+    format!(
+        "{what}Here is what the terminal showed after it (the command line is usually at the top):\n\
+         <output>\n{output}\n</output>\n\
+         Reply with one corrected command that does what was intended. \
+         If something has to be installed or set up first, give the command for that. \
+         If no command can fix it, reply with a line starting with \"# \" that says what is wrong."
+    )
 }
 
 /// The shell's own working directory, which changes as the user `cd`s.

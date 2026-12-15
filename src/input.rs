@@ -6,6 +6,8 @@
 //!   other paths reach the shell as usual.
 
 pub const COMMANDS: &[(&str, &str)] = &[
+    ("/fix", "ask the AI to fix the last command that went wrong"),
+    ("/new", "start fresh: # forgets earlier requests"),
     ("/provider", "switch AI provider, model or key"),
     ("/help", "list padd commands"),
 ];
@@ -22,6 +24,9 @@ pub enum Action {
     Ask(String),
     /// A line the user typed into the shell and pressed Enter on.
     Submitted(String),
+    /// Enter reached the shell on a line that wasn't empty. Holds the line
+    /// when padd could follow it (not after arrows or Tab).
+    Entered(Option<String>),
 }
 
 pub struct Router {
@@ -266,8 +271,13 @@ impl Router {
     fn track(&mut self, b: u8, passthrough: bool, out: &mut Vec<Action>) {
         match b {
             b'\r' | b'\n' => {
-                if let Some(t) = self.typed.take().filter(|t| !t.is_empty() && !passthrough) {
-                    out.push(Action::Submitted(String::from_utf8_lossy(&t).into_owned()));
+                let typed = self.typed.take();
+                if !passthrough && typed.as_ref().is_none_or(|t| !t.is_empty()) {
+                    let line = typed.map(|t| String::from_utf8_lossy(&t).into_owned());
+                    out.push(Action::Entered(line.clone()));
+                    if let Some(l) = line {
+                        out.push(Action::Submitted(l));
+                    }
                 }
                 self.typed = Some(Vec::new());
             }
@@ -396,7 +406,7 @@ mod tests {
             match a {
                 Action::Forward(b) => fwd.extend(b),
                 Action::Run(c) => cmds.push(c),
-                Action::Echo(_) | Action::Ask(_) | Action::Submitted(_) => {}
+                Action::Echo(_) | Action::Ask(_) | Action::Submitted(_) | Action::Entered(_) => {}
             }
         }
         (fwd, cmds)
@@ -478,13 +488,21 @@ mod tests {
         acts.clear();
         r.feed(b'\r', false, &mut acts);
         assert!(acts.contains(&Action::Submitted("git status".into())));
+        assert!(acts.contains(&Action::Entered(Some("git status".into()))));
         assert_eq!(r.typed().as_deref(), Some(""));
+        // An empty Enter is not a command.
+        acts.clear();
+        r.feed(b'\r', false, &mut acts);
+        assert!(!acts.iter().any(|a| matches!(a, Action::Entered(_))));
         // Tab or arrows mean we no longer know the line.
         for &b in b"ca\t" {
             r.feed(b, false, &mut acts);
         }
         assert_eq!(r.typed(), None);
+        acts.clear();
         r.feed(b'\r', false, &mut acts);
+        // A line padd couldn't follow still counts, without its text.
+        assert!(acts.contains(&Action::Entered(None)));
         for &b in b"ls\x1b[D" {
             r.feed(b, false, &mut acts);
         }
@@ -501,7 +519,11 @@ mod tests {
         for &b in b"secret\r" {
             r.feed(b, true, &mut acts);
         }
-        assert!(!acts.iter().any(|a| matches!(a, Action::Submitted(_))));
+        assert!(
+            !acts
+                .iter()
+                .any(|a| matches!(a, Action::Submitted(_) | Action::Entered(_)))
+        );
     }
 
     fn asks_chunked(chunks: &[&[u8]]) -> (Vec<String>, Vec<u8>) {

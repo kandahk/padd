@@ -38,7 +38,9 @@ padd status             # show provider, model and config path
 
 Inside padd, at the start of a line:
 
-- `# <request>` turns plain English into a command
+- `# <request>` turns plain English into a command. Follow-ups work: after `# find big log files`, try `# now delete the ones older than a week`.
+- `/fix` asks the AI to fix the last command that went wrong, using what it printed
+- `/new` starts fresh, so `#` forgets your earlier requests (it also forgets after 30 minutes)
 - `/provider` switches provider, model or key
 - `/help` lists these
 
@@ -56,7 +58,9 @@ The command and any prompts go to stderr, so stdout only carries the command's o
 
 ## Privacy
 
-For `#` requests, padd sends your request, OS, shell, current folder and the names of the visible files in it to your chosen provider. It never sends file contents, hidden files or your history. Autocomplete runs locally from your shell's history file.
+For `#` requests, padd sends your request, OS, shell, current folder and the names of the visible files in it to your chosen provider. It also sends your last few `#` requests in this session, so follow-ups work. It never sends file contents, hidden files or your shell history.
+
+`/fix` also sends the last command and the last screenful of what it printed, so only use it on output you're happy to share with your provider. Autocomplete runs locally from your shell's history file.
 
 Keys are stored in the macOS Keychain or the Linux Secret Service. If no keychain is available, they go in `~/.config/padd/credentials.toml`, readable only by you.
 
