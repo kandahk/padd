@@ -108,6 +108,24 @@ fn say(text: &str) {
 /// Restores the cursor saved when `#` was typed and clears what we drew.
 const WIPE: &str = "\x1b8\x1b[J";
 
+/// With PADD_DEBUG=1, appends what the model said and what padd sent to
+/// ~/.config/padd/debug.log, to help diagnose shell-specific problems.
+fn debug_log(msg: &str) {
+    if std::env::var_os("PADD_DEBUG").is_none() {
+        return;
+    }
+    if let Ok(dir) = crate::config::dir() {
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("debug.log"))
+        {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
 fn send(writer: &mut dyn Write, bytes: &[u8]) {
     let _ = writer.write_all(bytes);
     let _ = writer.flush();
@@ -122,6 +140,7 @@ fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Opt
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let request = request.to_string();
+    let request_copy = request.clone();
     std::thread::spawn(move || {
         let result = Client::load().and_then(|c| ai::to_command(&c, &ctx, &request));
         let _ = tx.send(result);
@@ -140,6 +159,13 @@ fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Opt
         }
     };
     say(WIPE);
+    debug_log(&format!(
+        "request: {request_copy:?}\nresult: {:?}",
+        result.as_ref().map(|r| match r {
+            Reply::Command(c) => format!("command {c:?}"),
+            Reply::Note(n) => format!("note {n:?}"),
+        })
+    ));
 
     match result {
         Err(e) => {
@@ -157,8 +183,10 @@ fn handle_ask(request: &str, writer: &mut dyn Write, shell: &str, shell_pid: Opt
         Ok(Reply::Command(cmd)) => match risk::check(&cmd) {
             None => {
                 // Typed into the shell as if by the user, so it lands in history.
-                send(writer, cmd.as_bytes());
-                send(writer, b"\r");
+                let mut line = cmd.clone().into_bytes();
+                line.push(b'\r');
+                debug_log(&format!("sending to shell: {line:?}"));
+                send(writer, &line);
             }
             Some(reason) => {
                 say(&format!(

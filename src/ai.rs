@@ -96,13 +96,15 @@ pub fn system_prompt(ctx: &Context) -> String {
 /// Strips the wrapping that models add despite being asked not to.
 pub fn clean(reply: &str) -> Reply {
     let mut t = reply.trim();
-    if let Some(inner) = t.strip_prefix("```") {
+    // A chatty reply with a code block somewhere: keep just the block.
+    if let Some(i) = t.find("```") {
+        let after = &t[i + 3..];
         // Drop an optional language tag on the fence line.
-        let inner = inner
+        let body = after
             .split_once('\n')
             .map(|(_, rest)| rest)
-            .unwrap_or(inner);
-        t = inner.trim_end().strip_suffix("```").unwrap_or(inner).trim();
+            .unwrap_or(after);
+        t = body.split("```").next().unwrap_or(body).trim();
     }
     let t = t.trim_matches('`').trim();
     let t = t.strip_prefix("$ ").unwrap_or(t).trim();
@@ -166,6 +168,10 @@ mod tests {
         assert_eq!(cmd("```bash\nls -la\n```"), "ls -la");
         assert_eq!(cmd("```\ndu -sh *\n```\n"), "du -sh *");
         assert_eq!(cmd("`pwd`"), "pwd");
+        assert_eq!(
+            cmd("Here you go:\n```sh\nls -lS | head -5\n```\nThis lists..."),
+            "ls -lS | head -5"
+        );
         assert_eq!(cmd("$ git status"), "git status");
         assert!(
             matches!(clean("# I can't order pizza"), Reply::Note(n) if n == "I can't order pizza")
