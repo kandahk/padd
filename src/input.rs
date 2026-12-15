@@ -20,6 +20,8 @@ pub enum Action {
     Run(&'static str),
     /// A plain-English request typed after `#`.
     Ask(String),
+    /// A line the user typed into the shell and pressed Enter on.
+    Submitted(String),
 }
 
 pub struct Router {
@@ -29,6 +31,9 @@ pub struct Router {
     hash: Option<Vec<u8>>,
     /// Where we are inside an escape sequence.
     esc: Esc,
+    /// What the user has typed on the current shell line, as far as we can
+    /// tell. None once something we can't follow (Tab, arrows) happened.
+    typed: Option<Vec<u8>>,
 }
 
 impl Default for Router {
@@ -38,6 +43,7 @@ impl Default for Router {
             held: None,
             hash: None,
             esc: Esc::None,
+            typed: Some(Vec::new()),
         }
     }
 }
@@ -118,6 +124,7 @@ impl Router {
                 }
                 EscStep::EndKey => {
                     self.at_line_start = false;
+                    self.typed = None;
                     out.push(Action::Forward(vec![b]));
                     return;
                 }
@@ -133,6 +140,7 @@ impl Router {
             } else {
                 // Enter, Ctrl-C and Ctrl-U all leave the shell on a fresh line.
                 self.at_line_start = matches!(b, b'\r' | b'\n' | 0x03 | 0x15);
+                self.track(b, passthrough, out);
                 out.push(Action::Forward(vec![b]));
             }
             return;
@@ -143,6 +151,7 @@ impl Router {
                 let typed = self.held.take().unwrap();
                 out.push(Action::Echo(erase(typed.len())));
                 self.at_line_start = true;
+                self.typed = Some(Vec::new());
                 match COMMANDS.iter().find(|(c, _)| *c == typed) {
                     Some((c, _)) => out.push(Action::Run(c)),
                     None => {
@@ -187,6 +196,7 @@ impl Router {
                     // Held text is always ASCII, so its bytes are exact.
                     let mut bytes = held.as_bytes().to_vec();
                     bytes.push(b);
+                    self.typed = (b >= 0x20 && b != 0x7f).then(|| bytes.clone());
                     out.push(Action::Forward(bytes));
                 }
             }
@@ -195,6 +205,52 @@ impl Router {
 }
 
 impl Router {
+    /// Keeps `typed` in step with a byte going to the shell.
+    fn track(&mut self, b: u8, passthrough: bool, out: &mut Vec<Action>) {
+        match b {
+            b'\r' | b'\n' => {
+                if let Some(t) = self.typed.take().filter(|t| !t.is_empty() && !passthrough) {
+                    out.push(Action::Submitted(String::from_utf8_lossy(&t).into_owned()));
+                }
+                self.typed = Some(Vec::new());
+            }
+            0x03 | 0x15 => self.typed = Some(Vec::new()),
+            _ if passthrough => self.typed = None,
+            0x7f | 0x08 => {
+                if let Some(t) = self.typed.as_mut() {
+                    while let Some(last) = t.pop() {
+                        if last & 0xC0 != 0x80 {
+                            break;
+                        }
+                    }
+                }
+            }
+            b if b >= 0x20 => {
+                if let Some(t) = self.typed.as_mut() {
+                    t.push(b);
+                }
+            }
+            _ => self.typed = None, // Tab, Ctrl-R, ...: the shell changed the line.
+        }
+    }
+
+    /// The current shell line, if padd is sure what it is.
+    pub fn typed(&self) -> Option<String> {
+        if self.hash.is_some() || self.held.is_some() || self.esc != Esc::None {
+            return None;
+        }
+        let t = self.typed.as_ref()?;
+        std::str::from_utf8(t).ok().map(String::from)
+    }
+
+    /// Records that a suggestion was accepted and sent to the shell.
+    pub fn accept(&mut self, suffix: &str) {
+        if let Some(t) = self.typed.as_mut() {
+            t.extend_from_slice(suffix.as_bytes());
+            self.at_line_start = false;
+        }
+    }
+
     fn feed_hash(&mut self, b: u8, out: &mut Vec<Action>) {
         // Arrow keys, paste markers and terminal replies are swallowed.
         if self.esc.step(b) != EscStep::NotEscape {
@@ -269,7 +325,7 @@ mod tests {
             match a {
                 Action::Forward(b) => fwd.extend(b),
                 Action::Run(c) => cmds.push(c),
-                Action::Echo(_) | Action::Ask(_) => {}
+                Action::Echo(_) | Action::Ask(_) | Action::Submitted(_) => {}
             }
         }
         (fwd, cmds)
@@ -337,6 +393,44 @@ mod tests {
         // Replies arriving while typing a request are not added to it.
         let (a, _) = asks(b"# big\x1b[3;1R files\r");
         assert_eq!(a, vec!["big files"]);
+    }
+
+    #[test]
+    fn tracks_the_typed_line() {
+        let mut r = Router::default();
+        let mut acts = vec![];
+        for &b in b"git sx\x7ft" {
+            r.feed(b, false, &mut acts);
+        }
+        assert_eq!(r.typed().as_deref(), Some("git st"));
+        r.accept("atus");
+        acts.clear();
+        r.feed(b'\r', false, &mut acts);
+        assert!(acts.contains(&Action::Submitted("git status".into())));
+        assert_eq!(r.typed().as_deref(), Some(""));
+        // Tab or arrows mean we no longer know the line.
+        for &b in b"ca\t" {
+            r.feed(b, false, &mut acts);
+        }
+        assert_eq!(r.typed(), None);
+        r.feed(b'\r', false, &mut acts);
+        for &b in b"ls\x1b[D" {
+            r.feed(b, false, &mut acts);
+        }
+        assert_eq!(r.typed(), None);
+        // Paths that start with / are tracked too.
+        r.feed(b'\x03', false, &mut acts);
+        for &b in b"/usr/b" {
+            r.feed(b, false, &mut acts);
+        }
+        assert_eq!(r.typed().as_deref(), Some("/usr/b"));
+        // Input to a program (passthrough) is not recorded as history.
+        acts.clear();
+        r.feed(b'\x03', true, &mut acts);
+        for &b in b"secret\r" {
+            r.feed(b, true, &mut acts);
+        }
+        assert!(!acts.iter().any(|a| matches!(a, Action::Submitted(_))));
     }
 
     #[test]

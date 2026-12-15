@@ -10,6 +10,14 @@ pub struct Config {
     /// Overrides the provider's default API address (required for Ollama).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Show grey history suggestions while typing (turn off if you already
+    /// use zsh-autosuggestions or fish's built-in ones).
+    #[serde(default = "default_true")]
+    pub suggestions: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Config {
