@@ -156,6 +156,7 @@ pub fn run() -> Result<Option<Config>> {
         base_url,
         // Keep the user's choice when switching providers.
         suggestions: current.as_ref().is_none_or(|c| c.suggestions),
+        ai_autocomplete: current.as_ref().is_some_and(|c| c.ai_autocomplete),
     };
     config::save(&cfg)?;
     println!("  Using {} with {}.", kind.label(), cfg.model);

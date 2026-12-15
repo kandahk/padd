@@ -71,7 +71,7 @@ fn run_command(cmd: &str, writer: &mut dyn Write) {
             println!("At the start of a line:");
             println!("  # <request>  turn plain English into a command, e.g. # largest files here");
             for (c, help) in COMMANDS {
-                println!("  {c:<12} {help}");
+                println!("  {c:<14} {help}");
             }
         }
     }
@@ -371,6 +371,8 @@ fn parent_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
 
 /// The grey suggestion drawn after the cursor.
 struct Ghost {
+    /// The shell line as typed, when padd can follow it.
+    line: Option<String>,
     suffix: Option<String>,
     /// When the suggestion was computed (after a keystroke).
     since: Instant,
@@ -380,6 +382,95 @@ struct Ghost {
 
 const ACCEPT_KEYS: [&[u8]; 4] = [b"\x1b[C", b"\x1bOC", b"\x1b[F", b"\x1bOF"];
 const MAX_GHOST_CHARS: usize = 60;
+
+/// How long typing has to pause before padd asks the AI for a completion.
+const AI_PAUSE: Duration = Duration::from_millis(400);
+
+/// Waits for pauses in typing and asks the AI how to finish the line. The
+/// answer is shown only if the line hasn't changed meanwhile.
+fn ai_completer(
+    rx: std::sync::mpsc::Receiver<String>,
+    ghost: Arc<Mutex<Ghost>>,
+    shell: String,
+    shell_pid: Option<u32>,
+) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut cache: std::collections::HashMap<String, Option<String>> = Default::default();
+    let still_wanted =
+        |g: &Ghost, typed: &str| g.line.as_deref() == Some(typed) && g.suffix.is_none();
+    while let Ok(mut typed) = rx.recv() {
+        // Keep only the newest line until typing pauses.
+        loop {
+            match rx.recv_timeout(AI_PAUSE) {
+                Ok(t) => typed = t,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        if !ghost.lock().is_ok_and(|g| still_wanted(&g, &typed)) {
+            continue;
+        }
+        let suffix = match cache.get(&typed) {
+            Some(s) => s.clone(),
+            None => {
+                let ctx = ai::Context {
+                    shell: shell.clone(),
+                    cwd: ai::process_cwd(shell_pid),
+                };
+                let s = match Client::load().and_then(|c| ai::complete(&c, &ctx, &typed)) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        debug_log(&format!("autocomplete failed: {e:#}"));
+                        continue;
+                    }
+                };
+                if cache.len() > 500 {
+                    cache.clear();
+                }
+                cache.insert(typed.clone(), s.clone());
+                s
+            }
+        };
+        let Some(suffix) = suffix else { continue };
+        if let Ok(mut g) = ghost.lock()
+            && still_wanted(&g, &typed)
+        {
+            g.suffix = Some(suffix.chars().take(MAX_GHOST_CHARS).collect());
+            // The line was echoed long ago: let the painter draw right away.
+            g.since = Instant::now()
+                .checked_sub(Duration::from_millis(400))
+                .unwrap_or_else(Instant::now);
+            g.shown = false;
+        }
+    }
+}
+
+/// `/autocomplete`: turns AI autocomplete on or off and saves the choice.
+fn toggle_ai_autocomplete(flag: &AtomicBool) {
+    let on = !flag.load(Ordering::Relaxed);
+    let saved = crate::config::load().and_then(|c| {
+        let mut c = c.context("not logged in. Run /provider first.")?;
+        c.ai_autocomplete = on;
+        crate::config::save(&c)?;
+        Ok(c)
+    });
+    match saved {
+        Ok(c) if on => {
+            flag.store(true, Ordering::Relaxed);
+            say(&format!(
+                "\r\n\x1b[2mpadd: AI autocomplete is on. When you pause while typing, padd sends the line, \
+                 your folder and its file names to {} and shows a grey suggestion. \
+                 Right arrow accepts it. Type /autocomplete again to turn it off.\x1b[0m\r\n",
+                c.provider.label()
+            ));
+        }
+        Ok(_) => {
+            flag.store(false, Ordering::Relaxed);
+            say("\r\n\x1b[2mpadd: AI autocomplete is off.\x1b[0m\r\n");
+        }
+        Err(e) => say(&format!("\r\n\x1b[31mpadd: {e:#}\x1b[0m\r\n")),
+    }
+}
 
 /// Draws the suggestion once the shell has echoed the last key and gone quiet,
 /// so the grey text lands after what the shell drew.
@@ -424,19 +515,27 @@ pub fn run() -> Result<i32> {
     let mut writer = pair.master.take_writer()?;
     let master = Arc::new(Mutex::new(pair.master));
     let alt_screen = Arc::new(AtomicBool::new(false));
-    let suggestions = crate::config::load()
-        .ok()
-        .flatten()
-        .is_none_or(|c| c.suggestions);
+    let cfg = crate::config::load().ok().flatten();
+    let suggestions = cfg.as_ref().is_none_or(|c| c.suggestions);
+    let ai_on = Arc::new(AtomicBool::new(
+        cfg.as_ref().is_some_and(|c| c.ai_autocomplete),
+    ));
     let ghost = Arc::new(Mutex::new(Ghost {
+        line: None,
         suffix: None,
         since: Instant::now(),
         shown: false,
         last_output: Instant::now(),
     }));
-    if suggestions {
+    {
         let ghost = Arc::clone(&ghost);
         std::thread::spawn(move || ghost_painter(ghost));
+    }
+    let (complete_tx, complete_rx) = std::sync::mpsc::channel::<String>();
+    {
+        let ghost = Arc::clone(&ghost);
+        let shell = shell.clone();
+        std::thread::spawn(move || ai_completer(complete_rx, ghost, shell, shell_pid));
     }
 
     terminal::enable_raw_mode()?;
@@ -556,6 +655,10 @@ pub fn run() -> Result<i32> {
                                 );
                                 send(&mut writer, b"\r");
                             }
+                            Action::Run("/autocomplete") => {
+                                toggle_ai_autocomplete(&ai_on);
+                                send(&mut writer, b"\r");
+                            }
                             Action::Run(c) => run_command(c, &mut writer),
                             Action::Ask(q) => {
                                 let mut cx = Ctx {
@@ -578,16 +681,23 @@ pub fn run() -> Result<i32> {
             }
             // Work out the next suggestion before the keys reach the shell, so
             // the painter waits for their echo.
-            if suggestions {
-                let next = router
-                    .typed()
-                    .filter(|_| !passthrough)
-                    .and_then(|t| history.suggest(&t).map(String::from))
-                    .map(|s| s.chars().take(MAX_GHOST_CHARS).collect::<String>());
-                if let Ok(mut g) = ghost.lock() {
-                    g.suffix = next;
-                    g.since = Instant::now();
-                }
+            let line = router.typed().filter(|_| !passthrough);
+            let next = line
+                .as_deref()
+                .filter(|_| suggestions)
+                .and_then(|t| history.suggest(t).map(String::from))
+                .map(|s| s.chars().take(MAX_GHOST_CHARS).collect::<String>());
+            if next.is_none()
+                && ai_on.load(Ordering::Relaxed)
+                && let Some(l) = &line
+                && l.trim().chars().count() >= 2
+            {
+                let _ = complete_tx.send(l.clone());
+            }
+            if let Ok(mut g) = ghost.lock() {
+                g.line = line;
+                g.suffix = next;
+                g.since = Instant::now();
             }
             if !pending.is_empty() && writer.write_all(&pending).is_err() {
                 break;
