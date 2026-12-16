@@ -206,8 +206,28 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
     };
 
     if let Some(k) = &key {
-        match secrets::set(kind.id(), k) {
+        let in_file = secrets::stored_in_file(kind.id());
+        let Some(where_idx) = Select::with_theme(theme)
+            .with_prompt("Where should padd keep the key?")
+            .items([
+                "System keychain (safest; macOS may ask for your password after each padd upgrade)",
+                "A private file, ~/.config/padd/credentials.toml (readable only by you; never asks)",
+            ])
+            .default(usize::from(in_file))
+            .interact_opt()?
+        else {
+            return Ok(Setup::Cancel);
+        };
+        let store = if where_idx == 1 {
+            secrets::Store::File
+        } else {
+            secrets::Store::Keychain
+        };
+        match secrets::set(kind.id(), k, store) {
             Ok(Stored::Keychain) => println!("  Key saved to your system keychain."),
+            Ok(Stored::File(p)) if store == secrets::Store::File => {
+                println!("  Key saved to {} (readable only by you).", p.display())
+            }
             Ok(Stored::File(p)) => println!(
                 "  No system keychain found, so the key was saved to {} (readable only by you).",
                 p.display()

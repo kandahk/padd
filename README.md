@@ -74,7 +74,7 @@ For `#` requests, padd sends your request, OS, shell, current folder and the nam
 
 History suggestions run locally from your shell's history file. AI autocomplete is off unless you turn it on with `/autocomplete`. When it's on, each pause while typing sends the line you've typed, your OS, shell, folder and visible file names to your provider (and costs a small request).
 
-Keys are stored in the macOS Keychain or the Linux Secret Service. If no keychain is available, they go in `~/.config/padd/credentials.toml`, readable only by you.
+When you add a key, `/provider` asks where to keep it: the macOS Keychain or Linux Secret Service (the default), or a private file, `~/.config/padd/credentials.toml`, readable only by you. If no keychain is available, the file is used. padd reads the key once when it starts, so the keychain asks at most once per session. macOS asks again after each padd upgrade, because the new binary is a different app to the Keychain; pick the file in `/provider` if you'd rather it never asked.
 
 ## Settings
 
