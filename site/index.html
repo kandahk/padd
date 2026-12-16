@@ -120,6 +120,7 @@
     <div class="logo"><span>#</span>padd</div>
     <div class="links">
       <a href="#features">Features</a>
+      <a href="#web">Web search</a>
       <a href="#install">Install</a>
       <a href="https://github.com/kandahk/padd">GitHub</a>
     </div>
@@ -157,14 +158,30 @@
     <h2>Your shell, plus a little help</h2>
     <p class="sub">padd sits around zsh, bash or fish. Everything you already use keeps working.</p>
     <div class="grid">
-      <div class="card"><h3><code>#</code> plain English</h3><p>Describe what you want and padd types the command for you. It sees your OS, shell and folder, so it picks the right flags.</p></div>
+      <div class="card"><h3><code>#</code> plain English</h3><p>Describe what you want and padd types the command for you. It sees your OS, shell and folder, so it picks the right flags. Or just ask a question, even about padd itself.</p></div>
       <div class="card"><h3>Asks only when it matters</h3><p>Safe commands run at once. Deleting, overwriting, sudo and other risky commands wait for your yes.</p></div>
       <div class="card"><h3>Multi-step tasks</h3><p>Bigger jobs run step by step: padd runs a step, reads its output and picks the next, until it's done. Risky steps still ask.</p></div>
+      <div class="card"><h3>Web search</h3><p>Turn on <code>/web</code> and padd looks things up when it needs current facts, like the install steps for the latest version of a tool.</p></div>
       <div class="card"><h3>Follow-ups</h3><p>padd remembers your last few requests, so "now only the big ones" just works. <code>/new</code> starts fresh.</p></div>
       <div class="card"><h3><code>/fix</code></h3><p>A command failed? Type <code>/fix</code> and padd reads the error and suggests the fixed command.</p></div>
       <div class="card"><h3><code>#?</code> explain first</h3><p>See what a command does, part by part, before you decide to run it. Or answer <code>?</code> at any risky prompt.</p></div>
       <div class="card"><h3>Autocomplete</h3><p>Grey suggestions from your history as you type. Turn on <code>/autocomplete</code> to let the AI finish lines too.</p></div>
       <div class="card"><h3>Headless</h3><p><code>padd # list open ports</code> works from any shell or script, with <code>-p</code> to print only and <code>-y</code> to allow risky commands.</p></div>
+    </div>
+  </section>
+
+  <section id="web">
+    <h2>Looks things up when it needs to</h2>
+    <p class="sub">With <code>/web</code> on, the AI decides when a request needs the web. Anthropic and OpenAI search with your own key; Ollama and OpenCode Zen use Ollama's free web search.</p>
+    <div class="term" aria-label="Example of padd searching the web">
+      <div class="bar"><i></i><i></i><i></i></div>
+<div class="screen"><span class="ps">~/projects $</span> <span class="ask">/web</span>
+<span class="dim">  Web search is on. When a # request needs current facts, padd lets the AI search the web.</span>
+<span class="ps">~/projects $</span> <span class="ask"># install the latest bun</span> <span class="dim">thinking… · searching the web…</span>
+<span class="warn">⚠ This command needs a yes because it runs a script downloaded from the internet:</span>
+  <span class="b">curl -fsSL https://bun.sh/install | bash</span>
+  Run it? [y]es, [e]dit, [?] explain, [N]o: <span class="b">y</span>
+<span class="dim">bun was installed successfully to ~/.bun/bin/bun</span></div>
     </div>
   </section>
 

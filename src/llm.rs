@@ -55,6 +55,13 @@ fn ollama_web_url() -> String {
 /// Searches per request, to keep cost and time down.
 const MAX_SEARCHES: u32 = 3;
 
+/// Set when the model starts a web search, so the UI can say so.
+pub static SEARCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn note_search() {
+    SEARCHED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A piece of a streamed reply.
 enum Piece {
     Text(String),
@@ -286,6 +293,7 @@ impl Client {
                 return Ok(text);
             }
             messages.push(msg.clone());
+            note_search();
             for call in tool_calls {
                 calls += 1;
                 let name = call["function"]["name"].as_str().unwrap_or_default();
@@ -464,6 +472,7 @@ fn parse_sse(
                 full.push_str(&t);
             }
             Some(Piece::Restart) => {
+                note_search();
                 if !full.is_empty() && !full.ends_with('\n') {
                     on_text("\n");
                 }

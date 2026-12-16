@@ -228,6 +228,7 @@ fn wait_for_model(cx: &mut Ctx, prompt: &str, steps: &[ai::StepRun]) -> Option<R
     let history = cx.session.history().to_vec();
     let request = prompt.to_string();
     let steps = steps.to_vec();
+    crate::llm::SEARCHED.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let result =
             Client::load().and_then(|c| ai::to_command(&c, &ctx, &history, &request, &steps));
@@ -236,6 +237,9 @@ fn wait_for_model(cx: &mut Ctx, prompt: &str, steps: &[ai::StepRun]) -> Option<R
     loop {
         if let Ok(r) = rx.recv_timeout(std::time::Duration::from_millis(30)) {
             return Some(r);
+        }
+        if crate::llm::SEARCHED.swap(false, Ordering::Relaxed) {
+            say("\x1b[2m · searching the web…\x1b[0m");
         }
         if ctrl_c_pressed() {
             return None;

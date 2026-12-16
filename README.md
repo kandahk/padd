@@ -32,8 +32,18 @@ cat: config.yml: No such file or directory
 - **`#?` explain first**: see what a command does, part by part, before you decide to run it.
 - **Autocomplete**: grey suggestions from your history as you type (Right arrow or End accepts). Turn on `/autocomplete` to let the AI finish lines too.
 - **Headless**: `padd # list open ports` works from any shell or script, with `-p` to print only and `-y` to allow risky commands.
-- **Web search when it helps**: turn on `/web` and padd can look things up, like the latest install steps for a tool.
+- **Web search when it helps**: turn on `/web` and padd can look things up, like the latest install steps for a tool. While it searches, padd shows "searching the web…".
+- **Ask anything**: `#` also answers short questions, including how to use padd itself (`# how do I switch models in padd?`).
 - **Your provider, your key**: Anthropic, OpenAI, OpenCode Zen, or local models through Ollama (no key). Switch any time with `/provider`.
+
+With `/web` on:
+
+```text
+~/projects $ # install the latest bun   thinking… · searching the web…
+⚠ This command needs a yes because it runs a script downloaded from the internet:
+  curl -fsSL https://bun.sh/install | bash
+  Run it? [y]es, [e]dit, [?] explain, [N]o: y
+```
 
 ## Install
 
