@@ -5,7 +5,11 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 pub enum Reply {
+    /// The final command: padd runs it in your shell and is done.
     Command(String),
+    /// One step of a longer task: padd runs it, sends back what it printed,
+    /// and asks for the next step.
+    Step(String),
     /// The model couldn't make a command and explained why.
     Note(String),
 }
@@ -20,6 +24,19 @@ pub struct Turn {
 
 /// How many earlier turns go with each request.
 pub const MAX_TURNS: usize = 6;
+
+/// Steps one `#` request may run before padd stops it.
+pub const MAX_STEPS: usize = 15;
+
+/// A step padd ran for a multi-step task, and what came of it.
+#[derive(Clone)]
+pub struct StepRun {
+    pub command: String,
+    /// What it printed (stdout and stderr), trimmed to the end.
+    pub output: String,
+    /// Exit code, or None if it was stopped or killed.
+    pub code: Option<i32>,
+}
 
 pub struct Context {
     pub shell: String,
@@ -111,6 +128,7 @@ pub fn system_prompt(ctx: &Context) -> String {
          Reply with the command only: no explanation, no markdown, no code fences, no leading $.\n\
          Use one line. Chain steps with && or pipes if needed.\n\
          Prefer standard tools that are already installed. Do not add sudo unless the request needs it.\n\
+         If the task needs several steps where a later step depends on what an earlier one prints (look something up, then act on it; fetch data, then format it), reply with a line starting with \">> \" followed by the first step instead. padd runs it and sends you its output and exit code, and you reply again the same way: \">> \" for another step, a plain command for the last step (padd runs it in the user's shell), or \"# \" lines to report the result and stop. Each \">> \" step runs in a fresh non-interactive shell in the current folder, so cd only lasts within one step. A step may span several lines, for example a short python3 or jq script in a heredoc. Use as few steps as you can, and prefer one plain command when one is enough.\n\
          If the request is a question rather than a task (for example about padd itself, or how something works), answer it briefly instead: plain text, at most 8 lines, every line starting with \"# \".\n\
          If the request is unclear, unsafe to guess, or not something a shell command can do, reply with a single line starting with \"# \" that briefly says why.\n\
          Earlier requests from this session may come first. A new request can build on them (\"now only the big ones\", \"undo that\").\n\n{}",
@@ -138,6 +156,13 @@ fn system_prompt_context(ctx: &Context) -> String {
 /// Strips the wrapping that models add despite being asked not to.
 pub fn clean(reply: &str) -> Reply {
     let mut t = reply.trim();
+    let step = match t.strip_prefix(">>") {
+        Some(rest) => {
+            t = rest.trim_start();
+            true
+        }
+        None => false,
+    };
     // A chatty reply with a code block somewhere: keep just the block.
     if let Some(i) = t.find("```") {
         let after = &t[i + 3..];
@@ -150,6 +175,10 @@ pub fn clean(reply: &str) -> Reply {
     }
     let t = t.trim_matches('`').trim();
     let t = t.strip_prefix("$ ").unwrap_or(t).trim();
+    let t = t.strip_prefix(">> ").unwrap_or(t).trim();
+    if step {
+        return Reply::Step(t.to_string());
+    }
     if t.starts_with('#') {
         // A note or an answer, possibly over several "# " lines.
         let note: Vec<&str> = t
@@ -171,6 +200,7 @@ pub fn to_command(
     ctx: &Context,
     history: &[Turn],
     request: &str,
+    steps: &[StepRun],
 ) -> Result<Reply> {
     let start = history.len().saturating_sub(MAX_TURNS);
     let mut system = system_prompt(ctx);
@@ -200,11 +230,31 @@ pub fn to_command(
         role: Role::User,
         content: request.to_string(),
     });
+    for (i, s) in steps.iter().enumerate() {
+        messages.push(Message {
+            role: Role::Assistant,
+            content: format!(">> {}", s.command),
+        });
+        let code = s
+            .code
+            .map(|c| format!("exit code {c}"))
+            .unwrap_or_else(|| "stopped".into());
+        let left = MAX_STEPS.saturating_sub(i + 1);
+        messages.push(Message {
+            role: Role::User,
+            content: format!(
+                "Step {} finished ({code}). Output:\n<output>\n{}\n</output>\n\
+                 {left} steps left. Reply with the next \">> \" step, a final command, or \"# \" lines with the result.",
+                i + 1,
+                s.output
+            ),
+        });
+    }
     let reply = client.stream(
         &Request {
             system: &system,
             messages: &messages,
-            max_tokens: 700,
+            max_tokens: 1500,
             web: true,
         },
         &mut |_| {},
@@ -320,6 +370,7 @@ mod tests {
         match clean(s) {
             Reply::Command(c) => c,
             Reply::Note(n) => panic!("got note {n}"),
+            Reply::Step(n) => panic!("got step {n}"),
         }
     }
 
@@ -386,5 +437,17 @@ mod tests {
         assert!(mentions_padd(["what is Padd"]));
         assert!(!mentions_padd(["list paddings in css", "5 largest files"]));
         assert!(about_padd().contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn steps_are_recognised() {
+        assert!(
+            matches!(clean(">> curl -s example.com"), Reply::Step(c) if c == "curl -s example.com")
+        );
+        assert!(matches!(
+            clean(">> ```sh\npython3 - <<'EOF'\nprint(1)\nEOF\n```"),
+            Reply::Step(c) if c == "python3 - <<'EOF'\nprint(1)\nEOF"
+        ));
+        assert!(matches!(clean("ls -la"), Reply::Command(_)));
     }
 }

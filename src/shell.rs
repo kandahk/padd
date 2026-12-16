@@ -217,15 +217,9 @@ fn send(writer: &mut dyn Write, bytes: &[u8]) {
     let _ = writer.flush();
 }
 
-/// Handles a `#` request: asks the model, then runs or confirms. `label`
-/// is what the session remembers; `prompt` is what the model is sent.
-fn handle_ask(label: &str, prompt: &str, explain: bool, writer: &mut dyn Write, cx: &mut Ctx) {
-    let follow_up = !cx.session.history().is_empty();
-    say(if follow_up {
-        "\x1b[2m thinking, with your earlier requests… (Ctrl-C to cancel, /new to start fresh)\x1b[0m"
-    } else {
-        "\x1b[2m thinking… (Ctrl-C to cancel)\x1b[0m"
-    });
+/// Asks the model for the next reply while showing that it's thinking.
+/// Returns None if the user pressed Ctrl-C.
+fn wait_for_model(cx: &mut Ctx, prompt: &str, steps: &[ai::StepRun]) -> Option<Result<Reply>> {
     let ctx = ai::Context {
         shell: cx.shell.to_string(),
         cwd: ai::process_cwd(cx.shell_pid),
@@ -233,53 +227,187 @@ fn handle_ask(label: &str, prompt: &str, explain: bool, writer: &mut dyn Write, 
     let (tx, rx) = std::sync::mpsc::channel();
     let history = cx.session.history().to_vec();
     let request = prompt.to_string();
-    let request_copy = label.to_string();
+    let steps = steps.to_vec();
     std::thread::spawn(move || {
-        let result = Client::load().and_then(|c| ai::to_command(&c, &ctx, &history, &request));
+        let result =
+            Client::load().and_then(|c| ai::to_command(&c, &ctx, &history, &request, &steps));
         let _ = tx.send(result);
     });
-
-    let result = loop {
+    loop {
         if let Ok(r) = rx.recv_timeout(std::time::Duration::from_millis(30)) {
-            break r;
+            return Some(r);
         }
-        if stdin_ready(0) {
-            let mut buf = [0u8; 64];
-            if read_stdin(&mut buf).is_ok_and(|n| buf[..n].contains(&0x03)) {
+        if ctrl_c_pressed() {
+            return None;
+        }
+    }
+}
+
+/// Whether Ctrl-C is waiting on stdin (other keys are dropped).
+fn ctrl_c_pressed() -> bool {
+    if stdin_ready(0) {
+        let mut buf = [0u8; 64];
+        return read_stdin(&mut buf).is_ok_and(|n| buf[..n].contains(&0x03));
+    }
+    false
+}
+
+/// Handles a `#` request: asks the model, then runs or confirms. `label`
+/// is what the session remembers; `prompt` is what the model is sent.
+/// A multi-step task loops: run a step, send back its output, ask again.
+fn handle_ask(label: &str, prompt: &str, explain: bool, writer: &mut dyn Write, cx: &mut Ctx) {
+    let follow_up = !cx.session.history().is_empty();
+    say(if follow_up {
+        "\x1b[2m thinking, with your earlier requests… (Ctrl-C to cancel, /new to start fresh)\x1b[0m"
+    } else {
+        "\x1b[2m thinking… (Ctrl-C to cancel)\x1b[0m"
+    });
+    let mut steps: Vec<ai::StepRun> = Vec::new();
+    loop {
+        let Some(result) = wait_for_model(cx, prompt, &steps) else {
+            if steps.is_empty() {
                 say(WIPE);
+            } else {
+                say("\r\x1b[2K\x1b[33mpadd: stopped.\x1b[0m\n");
+                send(writer, b"\r");
+            }
+            return;
+        };
+        // Clear the "thinking" line.
+        say(if steps.is_empty() { WIPE } else { "\r\x1b[2K" });
+        debug_log(&format!(
+            "request: {label:?} step {}\nresult: {:?}",
+            steps.len(),
+            result.as_ref().map(|r| match r {
+                Reply::Command(c) => format!("command {c:?}"),
+                Reply::Step(c) => format!("step {c:?}"),
+                Reply::Note(n) => format!("note {n:?}"),
+            })
+        ));
+        let lead = if steps.is_empty() { "\n" } else { "" };
+        match result {
+            Err(e) => {
+                say(&format!("{lead}\x1b[31mpadd: {e:#}\x1b[0m\n"));
+                send(writer, b"\r");
                 return;
             }
+            Ok(Reply::Note(note)) => {
+                cx.session.remember(label, &format!("# {note}"));
+                say(&format!(
+                    "{lead}\x1b[33mpadd: {}\x1b[0m\n",
+                    note.replace('\n', "\n      ")
+                ));
+                send(writer, b"\r");
+                return;
+            }
+            Ok(Reply::Command(cmd)) if cmd.is_empty() => {
+                say(&format!(
+                    "{lead}\x1b[33mpadd: the model returned nothing. Try rewording.\x1b[0m\n"
+                ));
+                send(writer, b"\r");
+                return;
+            }
+            Ok(Reply::Command(cmd)) => {
+                cx.session.remember(label, &cmd);
+                if !steps.is_empty() {
+                    // Back to the shell's prompt line for the final command.
+                    send(writer, b"\r");
+                    std::thread::sleep(Duration::from_millis(150));
+                    say("\x1b7");
+                }
+                confirm_and_run(&cmd, explain, writer, cx);
+                return;
+            }
+            Ok(Reply::Step(cmd)) => {
+                if steps.len() >= ai::MAX_STEPS {
+                    say(&format!(
+                        "\x1b[33mpadd: stopped after {} steps. Ask again to keep going.\x1b[0m\n",
+                        ai::MAX_STEPS
+                    ));
+                    cx.session.remember(label, &format!(">> {cmd}"));
+                    send(writer, b"\r");
+                    return;
+                }
+                if steps.is_empty() {
+                    say("\n");
+                }
+                if !approve_step(&cmd, steps.len() + 1, cx) {
+                    say("\x1b[2mpadd: stopped. Nothing else was run.\x1b[0m\n");
+                    cx.session.remember(label, &format!(">> {cmd}"));
+                    send(writer, b"\r");
+                    return;
+                }
+                let cwd = ai::process_cwd(cx.shell_pid);
+                let outcome = crate::agent::run_step(
+                    cx.shell,
+                    cwd.as_deref(),
+                    &cmd,
+                    &mut |b| say(&String::from_utf8_lossy(b)),
+                    &mut ctrl_c_pressed,
+                );
+                if outcome.as_ref().is_ok_and(|o| o.needs_newline) {
+                    say("\n");
+                }
+                let run = match outcome {
+                    Ok(o) => ai::StepRun {
+                        command: cmd,
+                        output: o.output,
+                        code: o.code,
+                    },
+                    Err(e) => ai::StepRun {
+                        command: cmd,
+                        output: format!("padd could not run it: {e:#}"),
+                        code: Some(127),
+                    },
+                };
+                if run.code.is_none() {
+                    say("\n\x1b[33mpadd: step stopped. Nothing else was run.\x1b[0m\n");
+                    cx.session.remember(label, &format!(">> {}", run.command));
+                    send(writer, b"\r");
+                    return;
+                }
+                steps.push(run);
+                say("\x1b[2m thinking about the next step… (Ctrl-C to stop)\x1b[0m");
+            }
         }
-    };
-    say(WIPE);
-    debug_log(&format!(
-        "request: {request_copy:?}\nresult: {:?}",
-        result.as_ref().map(|r| match r {
-            Reply::Command(c) => format!("command {c:?}"),
-            Reply::Note(n) => format!("note {n:?}"),
-        })
-    ));
+    }
+}
 
-    match result {
-        Err(e) => {
-            say(&format!("\n\x1b[31mpadd: {e:#}\x1b[0m\n"));
-            send(writer, b"\r");
+/// Shows a step and, if it's risky, asks first. Returns false to stop.
+fn approve_step(cmd: &str, n: usize, cx: &Ctx) -> bool {
+    let shown = cmd.replace('\n', "\n    ");
+    let Some(reason) = risk::check(cmd) else {
+        say(&format!("\x1b[36mstep {n}:\x1b[0m \x1b[1m{shown}\x1b[0m\n"));
+        return true;
+    };
+    say(&format!(
+        "\x1b[33m⚠ step {n} needs a yes because {reason}:\x1b[0m\n  \x1b[1m{shown}\x1b[0m"
+    ));
+    let mut explained = false;
+    loop {
+        if explained {
+            say("  Run it? [y]es, [N]o (stop): ");
+        } else {
+            say("\n  Run it? [y]es, [?] explain, [N]o (stop): ");
         }
-        Ok(Reply::Note(note)) => {
-            cx.session.remember(label, &format!("# {note}"));
-            say(&format!(
-                "\n\x1b[33mpadd: {}\x1b[0m\n",
-                note.replace('\n', "\n      ")
-            ));
-            send(writer, b"\r");
-        }
-        Ok(Reply::Command(cmd)) if cmd.is_empty() => {
-            say("\n\x1b[33mpadd: the model returned nothing. Try rewording.\x1b[0m\n");
-            send(writer, b"\r");
-        }
-        Ok(Reply::Command(cmd)) => {
-            cx.session.remember(label, &cmd);
-            confirm_and_run(&cmd, explain, writer, cx);
+        let mut key = [0u8; 1];
+        let answer = read_stdin(&mut key)
+            .map(|_| key[0].to_ascii_lowercase())
+            .unwrap_or(b'n');
+        match answer {
+            b'?' if !explained => {
+                say("explain");
+                show_explanation(cmd, cx);
+                explained = true;
+            }
+            b'y' => {
+                say("yes\n");
+                return true;
+            }
+            _ => {
+                say("no\n");
+                return false;
+            }
         }
     }
 }

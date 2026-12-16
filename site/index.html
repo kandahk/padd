@@ -159,6 +159,7 @@
     <div class="grid">
       <div class="card"><h3><code>#</code> plain English</h3><p>Describe what you want and padd types the command for you. It sees your OS, shell and folder, so it picks the right flags.</p></div>
       <div class="card"><h3>Asks only when it matters</h3><p>Safe commands run at once. Deleting, overwriting, sudo and other risky commands wait for your yes.</p></div>
+      <div class="card"><h3>Multi-step tasks</h3><p>Bigger jobs run step by step: padd runs a step, reads its output and picks the next, until it's done. Risky steps still ask.</p></div>
       <div class="card"><h3>Follow-ups</h3><p>padd remembers your last few requests, so "now only the big ones" just works. <code>/new</code> starts fresh.</p></div>
       <div class="card"><h3><code>/fix</code></h3><p>A command failed? Type <code>/fix</code> and padd reads the error and suggests the fixed command.</p></div>
       <div class="card"><h3><code>#?</code> explain first</h3><p>See what a command does, part by part, before you decide to run it. Or answer <code>?</code> at any risky prompt.</p></div>
@@ -192,7 +193,7 @@
 
   <section>
     <h2>Private by default</h2>
-    <p class="sub">padd only talks to the provider you choose. A <code>#</code> request sends your request, OS, shell, folder and visible file names, never file contents or shell history. <code>/fix</code> also sends the failed command's output. AI autocomplete and web search are off until you turn them on.</p>
+    <p class="sub">padd only talks to the provider you choose. A <code>#</code> request sends your request, OS, shell, folder and visible file names, never file contents or shell history. <code>/fix</code> and multi-step tasks also send command output. AI autocomplete and web search are off until you turn them on.</p>
   </section>
 
   <footer>

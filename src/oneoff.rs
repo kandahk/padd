@@ -38,6 +38,18 @@ pub fn parse_words(words: &[String]) -> (String, Options) {
     (request, opts)
 }
 
+/// Asks before a risky step. True means run it.
+fn ask_yes(what: &str, cmd: &str, reason: &str) -> Result<bool> {
+    eprint!(
+        "\x1b[33m⚠ {what} needs a yes because {reason}:\x1b[0m\n  \x1b[1m{cmd}\x1b[0m\n  Run it? [y/N] "
+    );
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    let a = answer.trim().to_ascii_lowercase();
+    Ok(a == "y" || a == "yes")
+}
+
 fn shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
 }
@@ -51,20 +63,6 @@ pub fn run(request: &str, opts: &Options) -> Result<i32> {
         shell: shell(),
         cwd: std::env::current_dir().ok(),
     };
-    let cmd = match ai::to_command(&client, &ctx, &[], request)? {
-        Reply::Note(note) => {
-            eprintln!("padd: {}", note.replace('\n', "\n      "));
-            return Ok(1);
-        }
-        Reply::Command(c) if c.is_empty() => bail!("the model returned nothing. Try rewording."),
-        Reply::Command(c) => c,
-    };
-
-    if opts.print {
-        println!("{cmd}");
-        return Ok(0);
-    }
-
     let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let color = std::io::stderr().is_terminal();
     let (dim, yellow, reset) = if color {
@@ -72,6 +70,76 @@ pub fn run(request: &str, opts: &Options) -> Result<i32> {
     } else {
         ("", "", "")
     };
+
+    let mut steps: Vec<ai::StepRun> = Vec::new();
+    let cmd = loop {
+        match ai::to_command(&client, &ctx, &[], request, &steps)? {
+            Reply::Note(note) => {
+                eprintln!("padd: {}", note.replace('\n', "\n      "));
+                // An answer after steps means the task is done.
+                return Ok(if steps.is_empty() { 1 } else { 0 });
+            }
+            Reply::Command(c) if c.is_empty() => {
+                bail!("the model returned nothing. Try rewording.")
+            }
+            Reply::Command(c) => break c,
+            // --print can't run steps, so it prints the first one.
+            Reply::Step(c) if opts.print => break c,
+            Reply::Step(c) => {
+                if steps.len() >= ai::MAX_STEPS {
+                    eprintln!("padd: stopped after {} steps.", ai::MAX_STEPS);
+                    return Ok(1);
+                }
+                let n = steps.len() + 1;
+                if let Some(reason) = risk::check(&c) {
+                    if opts.yes {
+                        eprintln!(
+                            "{yellow}step {n}: {}{reset}  (risky: {reason}; running because of --yes)",
+                            c.replace('\n', "\n    ")
+                        );
+                    } else if !opts.yes
+                        && !(interactive && ask_yes(&format!("step {n}"), &c, reason)?)
+                    {
+                        if !interactive {
+                            eprintln!(
+                                "padd: not running step {n} `{c}` because {reason}. Pass --yes to allow it."
+                            );
+                            return Ok(2);
+                        }
+                        eprintln!("Stopped.");
+                        return Ok(1);
+                    }
+                } else {
+                    eprintln!("{dim}step {n}: {}{reset}", c.replace('\n', "\n    "));
+                }
+                let mut err = std::io::stderr();
+                let out = crate::agent::run_step(
+                    &shell(),
+                    ctx.cwd.as_deref(),
+                    &c,
+                    &mut |b| {
+                        let _ = err.write_all(b);
+                        let _ = err.flush();
+                    },
+                    &mut || false,
+                )?;
+                if out.needs_newline {
+                    eprintln!();
+                }
+                steps.push(ai::StepRun {
+                    command: c,
+                    output: out.output,
+                    code: out.code,
+                });
+            }
+        }
+    };
+
+    if opts.print {
+        println!("{cmd}");
+        return Ok(0);
+    }
+
     match risk::check(&cmd) {
         None => eprintln!("{dim}→ {cmd}{reset}"),
         Some(reason) if opts.yes => {

@@ -1,7 +1,7 @@
 padd is the program the user is running right now: an open-source AI layer around their own shell (zsh, bash or fish) for macOS and Linux. Website: https://paddterm.dev. Code: https://github.com/kandahk/padd (MIT). Install or upgrade: `brew install kandahk/padd/padd` / `brew update && brew upgrade padd`, or `curl -fsSL https://paddterm.dev/install.sh | sh`.
 
 Typed at the start of a line inside padd:
-- `# <request>`: plain English to one shell command. Safe commands run at once; risky ones (rm -rf, sudo, dd, curl | sh, force push, writes to system folders) ask [y]es, [e]dit, [?] explain, [N]o. Ctrl-C cancels while thinking. Follow-ups work ("# now only the big ones"); the last 6 requests are remembered for 30 minutes.
+- `# <request>`: plain English to one shell command. Safe commands run at once; risky ones (rm -rf, sudo, dd, curl | sh, force push, writes to system folders) ask [y]es, [e]dit, [?] explain, [N]o. Ctrl-C cancels while thinking. Bigger tasks run step by step: the AI runs a step, sees its output, and picks the next (at most 15 steps; risky and multi-line steps ask first; Ctrl-C stops). Follow-ups work ("# now only the big ones"); the last 6 requests are remembered for 30 minutes.
 - `#? <request>`: same, but explains the command first and asks before running it.
 - `/fix`: fix the last command that failed, using its output.
 - `/new`: forget earlier requests.
