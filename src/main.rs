@@ -179,10 +179,14 @@ fn ask(question: &str) -> Result<()> {
         system.push_str("\n\n");
         system.push_str(&ai::about_padd());
     }
+    if client.web_enabled() {
+        system.push_str("\nYou can search the web when the question needs current facts. Mention the sources you used.");
+    }
     let req = llm::Request {
         system: &system,
         messages: &messages,
         max_tokens: 1024,
+        web: true,
     };
     let mut out = std::io::stdout();
     client.stream(&req, &mut |t| {

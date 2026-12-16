@@ -67,6 +67,12 @@ fn run_command(cmd: &str, writer: &mut dyn Write) {
                 Err(e) => println!("  {e:#}"),
             }
         }
+        "/web" => {
+            print!("\x1b[?2004l");
+            if let Err(e) = crate::login::toggle_web() {
+                println!("  {e:#}");
+            }
+        }
         _ => {
             println!("At the start of a line:");
             println!(
@@ -190,7 +196,7 @@ fn handle_fix(writer: &mut dyn Write, cx: &mut Ctx) {
 
 /// With PADD_DEBUG=1, appends what the model said and what padd sent to
 /// ~/.config/padd/debug.log, to help diagnose shell-specific problems.
-fn debug_log(msg: &str) {
+pub(crate) fn debug_log(msg: &str) {
     if std::env::var_os("PADD_DEBUG").is_none() {
         return;
     }

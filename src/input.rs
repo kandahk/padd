@@ -12,6 +12,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/autocomplete",
         "turn AI autocomplete on or off (sends what you type to your provider)",
     ),
+    (
+        "/web",
+        "let # search the web when it needs current facts (on or off)",
+    ),
     ("/provider", "switch AI provider, model or key"),
     ("/help", "list padd commands"),
 ];

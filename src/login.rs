@@ -246,6 +246,7 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
         // Keep the user's choice when switching providers.
         suggestions: current.is_none_or(|c| c.suggestions),
         ai_autocomplete: current.is_some_and(|c| c.ai_autocomplete),
+        web_search: current.is_some_and(|c| c.web_search),
     };
     config::save(&cfg)?;
     println!("  Using {} with {}.", kind.label(), cfg.model);
@@ -294,10 +295,85 @@ pub fn status() -> Result<()> {
                     .unwrap_or(cfg.provider.default_base_url())
             );
             println!("Key:      {key}");
+            println!(
+                "Web:      {}",
+                if cfg.web_search {
+                    "on (/web)"
+                } else {
+                    "off (/web)"
+                }
+            );
         }
         None => println!("Not logged in. Run `padd` or `padd login`."),
     }
     println!("Config:   {}", config::path()?.display());
+    Ok(())
+}
+
+/// `/web`: lets `#` search the web when the AI thinks it needs to, or turns
+/// that off again.
+pub fn toggle_web() -> Result<()> {
+    use crate::llm;
+    let Some(mut cfg) = config::load()? else {
+        println!("  Not logged in. Run /provider first.");
+        return Ok(());
+    };
+    if cfg.web_search {
+        cfg.web_search = false;
+        config::save(&cfg)?;
+        println!("  Web search is off. # answers from what the model already knows.");
+        return Ok(());
+    }
+
+    let label = cfg.provider.label();
+    if !llm::native_web_search(cfg.provider) && secrets::get(llm::OLLAMA_WEB_ACCOUNT)?.is_none() {
+        println!("  {label} can't search the web by itself, so padd uses Ollama's web search.");
+        println!("  It needs a free key: https://ollama.com/settings/keys");
+        let theme = ColorfulTheme::default();
+        let key = Password::with_theme(&theme)
+            .with_prompt("ollama.com key (leave empty to cancel)")
+            .allow_empty_password(true)
+            .interact()?;
+        let key = clean_key(&key);
+        if key.is_empty() {
+            println!("  Cancelled. Web search stays off.");
+            return Ok(());
+        }
+        print!("  Checking the key... ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if let Err(e) = llm::verify_ollama_web_key(&key) {
+            println!("failed: {e:#}");
+            println!("  Web search stays off.");
+            return Ok(());
+        }
+        println!("ok");
+        // Keep it next to the provider's key.
+        let store = if secrets::stored_in_file(cfg.provider.id()) || !cfg.provider.needs_key() {
+            secrets::Store::File
+        } else {
+            secrets::Store::Keychain
+        };
+        secrets::set(llm::OLLAMA_WEB_ACCOUNT, &key, store)?;
+    }
+
+    cfg.web_search = true;
+    config::save(&cfg)?;
+    println!(
+        "  Web search is on. When a # request needs current facts, padd lets the AI search the web."
+    );
+    match cfg.provider {
+        ProviderKind::Anthropic => {
+            println!(
+                "  Anthropic runs the search and charges about $0.01 per search (at most 3 per request)."
+            )
+        }
+        ProviderKind::OpenAI => println!("  OpenAI runs the search and bills it to your key."),
+        _ => println!(
+            "  Searches go through ollama.com. Your model needs tool calling (for example qwen3 or llama3.1); \
+             if it can't, padd answers without the web."
+        ),
+    }
+    println!("  The search engine sees words from your request. Type /web again to turn it off.");
     Ok(())
 }
 

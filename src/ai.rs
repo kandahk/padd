@@ -80,6 +80,11 @@ fn list_dir(dir: &Path) -> String {
     s
 }
 
+/// Added when `/web` is on.
+pub const WEB_NOTE: &str = "\nYou can search the web. Do it only when the request needs current or specific \
+     facts you don't reliably know (latest versions, install steps for a new tool, recent news, docs). \
+     After searching, still reply in the format above: one command, or \"# \" lines.\n";
+
 /// What padd knows about itself, sent only when a request mentions padd.
 const ABOUT: &str = include_str!("about.md");
 
@@ -177,6 +182,9 @@ pub fn to_command(
         system.push('\n');
         system.push_str(&about_padd());
     }
+    if client.web_enabled() {
+        system.push_str(WEB_NOTE);
+    }
     let mut messages = Vec::new();
     for t in &history[start..] {
         messages.push(Message {
@@ -197,6 +205,7 @@ pub fn to_command(
             system: &system,
             messages: &messages,
             max_tokens: 700,
+            web: true,
         },
         &mut |_| {},
     )?;
@@ -220,6 +229,7 @@ pub fn complete(client: &Client, ctx: &Context, typed: &str) -> Result<Option<St
             system: &system,
             messages: &messages,
             max_tokens: 80,
+            web: false,
         },
         &mut |_| {},
     )?;
@@ -276,6 +286,7 @@ pub fn explain(
             system: &system,
             messages: &messages,
             max_tokens: 400,
+            web: false,
         },
         on_text,
     )
