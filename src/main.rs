@@ -99,6 +99,14 @@ fn run() -> Result<()> {
             std::process::exit(oneoff::run(&request, &opts)?);
         }
         None => {
+            // Starting padd inside padd stacks a second copy on the same
+            // terminal, which confuses both. Say so instead.
+            if std::env::var_os("PADD").is_some_and(|v| v == "1") {
+                println!(
+                    "You're already inside padd. Type `exit` to leave it, or `/help` for its commands."
+                );
+                return Ok(());
+            }
             // First run, or credentials missing: offer to log in. padd starts
             // either way, so a failed or skipped login never ends it.
             let ready = login::is_ready().unwrap_or_else(|e| {
