@@ -80,12 +80,33 @@ fn list_dir(dir: &Path) -> String {
     s
 }
 
+/// What padd knows about itself, sent only when a request mentions padd.
+const ABOUT: &str = include_str!("about.md");
+
+/// padd's own docs and version, for prompts where the user asks about padd.
+pub fn about_padd() -> String {
+    format!(
+        "About padd (version {}):\n{ABOUT}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// Whether any of `texts` mentions padd, so its docs should go along.
+pub fn mentions_padd<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
+    texts.into_iter().any(|t| {
+        t.to_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "padd")
+    })
+}
+
 pub fn system_prompt(ctx: &Context) -> String {
     format!(
         "You turn a request written in plain English into a single shell command.\n\
          Reply with the command only: no explanation, no markdown, no code fences, no leading $.\n\
          Use one line. Chain steps with && or pipes if needed.\n\
          Prefer standard tools that are already installed. Do not add sudo unless the request needs it.\n\
+         If the request is a question rather than a task (for example about padd itself, or how something works), answer it briefly instead: plain text, at most 8 lines, every line starting with \"# \".\n\
          If the request is unclear, unsafe to guess, or not something a shell command can do, reply with a single line starting with \"# \" that briefly says why.\n\
          Earlier requests from this session may come first. A new request can build on them (\"now only the big ones\", \"undo that\").\n\n{}",
         system_prompt_context(ctx)
@@ -124,8 +145,18 @@ pub fn clean(reply: &str) -> Reply {
     }
     let t = t.trim_matches('`').trim();
     let t = t.strip_prefix("$ ").unwrap_or(t).trim();
-    if let Some(note) = t.strip_prefix('#') {
-        return Reply::Note(note.trim().to_string());
+    if t.starts_with('#') {
+        // A note or an answer, possibly over several "# " lines.
+        let note: Vec<&str> = t
+            .lines()
+            .map(|l| {
+                let l = l.trim_end();
+                l.strip_prefix("# ")
+                    .or_else(|| l.strip_prefix('#'))
+                    .unwrap_or(l)
+            })
+            .collect();
+        return Reply::Note(note.join("\n").trim().to_string());
     }
     Reply::Command(t.to_string())
 }
@@ -136,8 +167,16 @@ pub fn to_command(
     history: &[Turn],
     request: &str,
 ) -> Result<Reply> {
-    let system = system_prompt(ctx);
     let start = history.len().saturating_sub(MAX_TURNS);
+    let mut system = system_prompt(ctx);
+    let texts = history[start..]
+        .iter()
+        .map(|t| t.request.as_str())
+        .chain([request]);
+    if mentions_padd(texts) {
+        system.push('\n');
+        system.push_str(&about_padd());
+    }
     let mut messages = Vec::new();
     for t in &history[start..] {
         messages.push(Message {
@@ -157,7 +196,7 @@ pub fn to_command(
         &Request {
             system: &system,
             messages: &messages,
-            max_tokens: 512,
+            max_tokens: 700,
         },
         &mut |_| {},
     )?;
@@ -320,5 +359,21 @@ mod tests {
     fn finds_own_cwd() {
         let me = std::process::id();
         assert_eq!(process_cwd(Some(me)), std::env::current_dir().ok());
+    }
+
+    #[test]
+    fn multi_line_answers_keep_their_lines() {
+        let reply =
+            "# padd turns English into commands.\n# Type /help for more.\n#\n# Site: paddterm.dev";
+        assert!(matches!(clean(reply), Reply::Note(n)
+            if n == "padd turns English into commands.\nType /help for more.\n\nSite: paddterm.dev"));
+    }
+
+    #[test]
+    fn padd_docs_only_when_asked_about_padd() {
+        assert!(mentions_padd(["how do I switch models in padd?"]));
+        assert!(mentions_padd(["what is Padd"]));
+        assert!(!mentions_padd(["list paddings in css", "5 largest files"]));
+        assert!(about_padd().contains(env!("CARGO_PKG_VERSION")));
     }
 }

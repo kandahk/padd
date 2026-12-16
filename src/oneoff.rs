@@ -53,7 +53,7 @@ pub fn run(request: &str, opts: &Options) -> Result<i32> {
     };
     let cmd = match ai::to_command(&client, &ctx, &[], request)? {
         Reply::Note(note) => {
-            eprintln!("padd: {note}");
+            eprintln!("padd: {}", note.replace('\n', "\n      "));
             return Ok(1);
         }
         Reply::Command(c) if c.is_empty() => bail!("the model returned nothing. Try rewording."),

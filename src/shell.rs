@@ -261,7 +261,10 @@ fn handle_ask(label: &str, prompt: &str, explain: bool, writer: &mut dyn Write, 
         }
         Ok(Reply::Note(note)) => {
             cx.session.remember(label, &format!("# {note}"));
-            say(&format!("\n\x1b[33mpadd: {note}\x1b[0m\n"));
+            say(&format!(
+                "\n\x1b[33mpadd: {}\x1b[0m\n",
+                note.replace('\n', "\n      ")
+            ));
             send(writer, b"\r");
         }
         Ok(Reply::Command(cmd)) if cmd.is_empty() => {
