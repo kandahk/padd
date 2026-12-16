@@ -1,13 +1,37 @@
 # padd
 
-An AI-assisted terminal for macOS and Linux. Bring your own key.
+**Make your terminal agentic.** Start a line with `#` and say what you want.
 
-padd runs your normal shell and adds an AI layer on top:
+padd runs your own shell (zsh, bash or fish) and turns plain English into commands. It runs safe ones straight away and asks before anything risky. Open source, for macOS and Linux, and it uses your own AI key.
 
-- **`#` plain English to commands**: type `# find files over 1GB in Downloads` at the start of a line and padd turns it into a command. Safe commands run straight away. Risky ones (`rm -rf`, `sudo`, `dd`, `curl | sh`, writes to system folders, `git push --force` and so on) show the command and ask `[y]es, [e]dit, [N]o`. Ctrl-C cancels while it's thinking.
-- **One-off and headless use**: `padd # 5 largest files here` works from any shell or script, without starting padd.
-- **Autocomplete from your history**: grey suggestions appear as you type. Press → (Right arrow) or End to accept.
-- **Your provider, your key**: Anthropic, OpenAI, OpenCode Zen, or local models through Ollama.
+Website: [paddterm.dev](https://paddterm.dev)
+
+```text
+~/projects $ # 5 largest files here
+~/projects $ du -ah . | sort -rh | head -5
+1.2G  ./video/raw.mov
+640M  ./backups/db.tar.gz
+...
+~/projects $ # now delete the backups older than a week
+⚠ This command needs a yes because it deletes files:
+  find ./backups -mtime +7 -delete
+  Run it? [y]es, [e]dit, [?] explain, [N]o: y
+~/projects $ cat config.yml
+cat: config.yml: No such file or directory
+~/projects $ /fix
+~/projects $ cat config.yaml
+```
+
+## Features
+
+- **`#` plain English to commands**: type `# find files over 1GB in Downloads` at the start of a line and padd types the command for you. It sees your OS, shell and folder, so it picks the right flags. Ctrl-C cancels while it's thinking.
+- **Asks only when it matters**: safe commands run at once. Risky ones (`rm -rf`, `sudo`, `dd`, `curl | sh`, writes to system folders, `git push --force` and so on) show the command and ask `[y]es, [e]dit, [?] explain, [N]o`.
+- **Follow-ups**: padd remembers your last few requests, so `# now only the big ones` just works. `/new` starts fresh.
+- **`/fix`**: a command failed? Type `/fix` and padd reads the error and suggests the fixed command.
+- **`#?` explain first**: see what a command does, part by part, before you decide to run it.
+- **Autocomplete**: grey suggestions from your history as you type (Right arrow or End accepts). Turn on `/autocomplete` to let the AI finish lines too.
+- **Headless**: `padd # list open ports` works from any shell or script, with `-p` to print only and `-y` to allow risky commands.
+- **Your provider, your key**: Anthropic, OpenAI, OpenCode Zen, or local models through Ollama (no key). Switch any time with `/provider`.
 
 ## Install
 
@@ -51,6 +75,8 @@ Inside padd, at the start of a line:
 - `/new` starts fresh, so `#` forgets your earlier requests (it also forgets after 30 minutes)
 - `/provider` switches provider, model or key
 - `/help` lists these
+
+Typing `padd` inside padd restarts it in the same folder instead of starting a second copy inside the first.
 
 ### One-off and scripts
 
@@ -104,3 +130,5 @@ Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Commits need 
 ## License
 
 MIT
+
+If padd saves you time, you can [buy me a coffee](https://buymeacoffee.com/kandahk).

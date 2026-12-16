@@ -103,7 +103,10 @@
   td:first-child { font-family: var(--mono); color: var(--cyan); white-space: nowrap; padding-right: 24px; width: 1%; }
   td:last-child { color: var(--muted); }
 
-  footer { padding: 64px 0 48px; color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; }
+  footer { padding: 64px 0 48px; color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; align-items: center; }
+
+  .coffee { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border: 1px solid var(--muted); border-radius: 8px; color: var(--text); }
+  .coffee:hover { border-color: var(--cyan); color: var(--cyan); }
 
   @media (max-width: 560px) {
     nav .links a { margin-left: 14px; }
@@ -166,7 +169,7 @@
 
   <section>
     <h2>Bring your own key</h2>
-    <p class="sub">Switch any time with <code>/provider</code>. Keys stay in your system keychain.</p>
+    <p class="sub">Switch any time with <code>/provider</code>. Keys stay in your system keychain, or in a private file if you prefer.</p>
     <div class="providers">
       <span class="chip">Anthropic</span><span class="chip">OpenAI</span><span class="chip">OpenCode Zen</span><span class="chip">Ollama (local, no key)</span>
     </div>
@@ -194,6 +197,7 @@
   <footer>
     <span>padd is open source under the MIT license.</span>
     <span><a href="https://github.com/kandahk/padd">github.com/kandahk/padd</a></span>
+    <span><a class="coffee" href="https://buymeacoffee.com/kandahk" target="_blank" rel="noopener">☕ Buy me a coffee</a></span>
   </footer>
 </div>
 <script>
