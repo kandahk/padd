@@ -101,10 +101,15 @@ fn run() -> Result<()> {
         None => {
             // Starting padd inside padd stacks a second copy on the same
             // terminal, which confuses both. Say so instead.
+            // Restart the outer one instead, so there's only ever one.
             if std::env::var_os("PADD").is_some_and(|v| v == "1") {
-                println!(
-                    "You're already inside padd. Type `exit` to leave it, or `/help` for its commands."
-                );
+                if shell::request_restart() {
+                    println!("Restarting padd…");
+                } else {
+                    println!(
+                        "You're already inside padd. Type `exit` to leave it, or `/help` for its commands."
+                    );
+                }
                 return Ok(());
             }
             // First run, or credentials missing: offer to log in. padd starts
@@ -134,11 +139,30 @@ fn run() -> Result<()> {
                     "padd is running your shell, but its settings couldn't be read ({e:#}). Type /provider to set them again."
                 ),
             }
-            let code = shell::run()?;
-            std::process::exit(code);
+            match shell::run()? {
+                shell::Exit::Code(code) => std::process::exit(code),
+                shell::Exit::Restart(cwd) => restart(cwd),
+            }
         }
     }
     Ok(())
+}
+
+/// Replaces this process with a fresh `padd` from PATH (so an upgraded
+/// version is picked up), in the folder the shell was in.
+fn restart(cwd: Option<std::path::PathBuf>) -> ! {
+    use std::os::unix::process::CommandExt;
+    if let Some(dir) = cwd {
+        let _ = std::env::set_current_dir(dir);
+    }
+    let err = std::process::Command::new("padd").exec();
+    // Fall back to this same binary if `padd` isn't on PATH.
+    let err = match std::env::current_exe() {
+        Ok(me) => std::process::Command::new(me).exec(),
+        Err(_) => err,
+    };
+    eprintln!("padd: could not restart: {err}");
+    std::process::exit(1);
 }
 
 fn ask(question: &str) -> Result<()> {

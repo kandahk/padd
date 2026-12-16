@@ -600,7 +600,15 @@ fn guarded(what: &str, writer: &mut dyn Write, f: impl FnOnce(&mut dyn Write)) {
     }
 }
 
-pub fn run() -> Result<i32> {
+/// How the padd session ended.
+pub enum Exit {
+    /// The shell exited with this code.
+    Code(i32),
+    /// `padd` was typed inside padd: start a fresh padd in this folder.
+    Restart(Option<std::path::PathBuf>),
+}
+
+pub fn run() -> Result<Exit> {
     install_panic_hook();
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let pty = native_pty_system();
@@ -614,6 +622,8 @@ pub fn run() -> Result<i32> {
         cmd.cwd(cwd);
     }
     cmd.env("PADD", "1");
+    // Lets `padd` typed inside this shell ask us to restart.
+    cmd.env("PADD_PID", std::process::id().to_string());
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -840,9 +850,46 @@ pub fn run() -> Result<i32> {
         });
     }
 
+    // SIGUSR1 from a `padd` typed inside this shell: end the shell and
+    // restart, so the user lands in one fresh (possibly upgraded) padd.
+    let restart = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGUSR1, Arc::clone(&restart))?;
+    let restart_cwd = Arc::new(Mutex::new(None));
+    {
+        let restart = Arc::clone(&restart);
+        let restart_cwd = Arc::clone(&restart_cwd);
+        let mut killer = child.clone_killer();
+        std::thread::spawn(move || {
+            while !restart.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if let Ok(mut c) = restart_cwd.lock() {
+                *c = ai::process_cwd(shell_pid);
+            }
+            let _ = killer.kill();
+        });
+    }
+
     let status = child.wait()?;
     let _ = out.join();
-    Ok(status.exit_code() as i32)
+    if restart.load(Ordering::Relaxed) {
+        let cwd = restart_cwd.lock().ok().and_then(|mut c| c.take());
+        return Ok(Exit::Restart(cwd));
+    }
+    Ok(Exit::Code(status.exit_code() as i32))
+}
+
+/// Called when `padd` is typed inside padd. Asks the padd around this shell
+/// to restart, and returns true if it was asked.
+pub fn request_restart() -> bool {
+    let Some(pid) = std::env::var("PADD_PID")
+        .ok()
+        .and_then(|p| p.parse::<libc::pid_t>().ok())
+        .filter(|p| *p > 1)
+    else {
+        return false;
+    };
+    unsafe { libc::kill(pid, libc::SIGUSR1) == 0 }
 }
 
 #[cfg(test)]
