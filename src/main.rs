@@ -172,8 +172,15 @@ fn ask(question: &str) -> Result<()> {
         role: llm::Role::User,
         content: question.to_string(),
     }];
+    let mut system =
+        "You are a helpful assistant inside a terminal. Keep answers short and use plain text."
+            .to_string();
+    if ai::mentions_padd([question]) {
+        system.push_str("\n\n");
+        system.push_str(&ai::about_padd());
+    }
     let req = llm::Request {
-        system: "You are a helpful assistant inside a terminal. Keep answers short and use plain text.",
+        system: &system,
         messages: &messages,
         max_tokens: 1024,
     };
