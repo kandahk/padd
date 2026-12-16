@@ -26,6 +26,7 @@ cat: config.yml: No such file or directory
 
 - **`#` plain English to commands**: type `# find files over 1GB in Downloads` at the start of a line and padd types the command for you. It sees your OS, shell and folder, so it picks the right flags. Ctrl-C cancels while it's thinking.
 - **Asks only when it matters**: safe commands run at once. Risky ones (`rm -rf`, `sudo`, `dd`, `curl | sh`, writes to system folders, `git push --force` and so on) show the command and ask `[y]es, [e]dit, [?] explain, [N]o`.
+- **Multi-step tasks**: for bigger jobs, like "get tea search results with curl and make them readable", `#` works step by step. It runs a step, reads its output and decides the next one, until the task is done. You see every step, risky or multi-line steps ask first, Ctrl-C stops, and it stops after 15 steps.
 - **Follow-ups**: padd remembers your last few requests, so `# now only the big ones` just works. `/new` starts fresh.
 - **`/fix`**: a command failed? Type `/fix` and padd reads the error and suggests the fixed command.
 - **`#?` explain first**: see what a command does, part by part, before you decide to run it.
@@ -71,6 +72,7 @@ Inside padd, at the start of a line:
 
 - `# <request>` turns plain English into a command. Follow-ups work: after `# find big log files`, try `# now delete the ones older than a week`.
 - `#` also answers short questions, including questions about padd itself: `# how do I switch models in padd?`
+- If a request needs several steps, `#` runs them one at a time and reads each step's output before choosing the next. Steps run in a separate non-interactive shell in your current folder; the last command usually runs in your own shell. Risky and multi-line steps (such as short scripts) ask first. Ctrl-C stops.
 - `#? <request>` does the same, but explains the command and asks before running it. Any risky command prompt also takes `?` to explain first.
 - `/fix` asks the AI to fix the last command that went wrong, using what it printed
 - `/autocomplete` turns AI autocomplete on or off. When you pause while typing and there's no history match, padd asks the AI how to finish the line and shows it in grey. Right arrow or End accepts it.
@@ -98,6 +100,8 @@ The command and any prompts go to stderr, so stdout only carries the command's o
 ## Privacy
 
 For `#` requests, padd sends your request, OS, shell, current folder and the names of the visible files in it to your chosen provider. It also sends your last few `#` requests in this session, so follow-ups work. It never sends file contents, hidden files or your shell history.
+
+In a multi-step task, each step's output (the last 6,000 characters) also goes to your provider, so the AI can decide the next step.
 
 `/fix` also sends the last command and the last screenful of what it printed, so only use it on output you're happy to share with your provider.
 
