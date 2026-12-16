@@ -134,19 +134,19 @@
 
     <div class="term" aria-label="Example padd session">
       <div class="bar"><i></i><i></i><i></i></div>
-<div class="screen"><span class="ps">~/projects</span> <span class="ask"># 5 largest files here</span>
-<span class="ps">~/projects</span> du -ah . | sort -rh | head -5
+<div class="screen"><span class="ps">~/projects $</span> <span class="ask"># 5 largest files here</span>
+<span class="ps">~/projects $</span> du -ah . | sort -rh | head -5
 <span class="dim">1.2G  ./video/raw.mov
 640M  ./backups/db.tar.gz
 ...</span>
-<span class="ps">~/projects</span> <span class="ask"># now delete the backups older than a week</span>
+<span class="ps">~/projects $</span> <span class="ask"># now delete the backups older than a week</span>
 <span class="warn">⚠ This command needs a yes because it deletes files:</span>
   <span class="b">find ./backups -mtime +7 -delete</span>
   Run it? [y]es, [e]dit, [?] explain, [N]o: <span class="b">y</span>
-<span class="ps">~/projects</span> cat config.yml
+<span class="ps">~/projects $</span> cat config.yml
 <span class="dim">cat: config.yml: No such file or directory</span>
-<span class="ps">~/projects</span> <span class="ask">/fix</span>
-<span class="ps">~/projects</span> cat config.yaml</div>
+<span class="ps">~/projects $</span> <span class="ask">/fix</span>
+<span class="ps">~/projects $</span> cat config.yaml</div>
     </div>
   </header>
 
