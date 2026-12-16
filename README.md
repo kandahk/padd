@@ -31,6 +31,7 @@ cat: config.yml: No such file or directory
 - **`#?` explain first**: see what a command does, part by part, before you decide to run it.
 - **Autocomplete**: grey suggestions from your history as you type (Right arrow or End accepts). Turn on `/autocomplete` to let the AI finish lines too.
 - **Headless**: `padd # list open ports` works from any shell or script, with `-p` to print only and `-y` to allow risky commands.
+- **Web search when it helps**: turn on `/web` and padd can look things up, like the latest install steps for a tool.
 - **Your provider, your key**: Anthropic, OpenAI, OpenCode Zen, or local models through Ollama (no key). Switch any time with `/provider`.
 
 ## Install
@@ -74,6 +75,7 @@ Inside padd, at the start of a line:
 - `/fix` asks the AI to fix the last command that went wrong, using what it printed
 - `/autocomplete` turns AI autocomplete on or off. When you pause while typing and there's no history match, padd asks the AI how to finish the line and shows it in grey. Right arrow or End accepts it.
 - `/new` starts fresh, so `#` forgets your earlier requests (it also forgets after 30 minutes)
+- `/web` turns web search on or off. When it's on, `#` and `padd ask` can search the web when they need current facts, such as the latest version of a tool or how to install something new.
 - `/provider` switches provider, model or key
 - `/help` lists these
 
@@ -99,6 +101,8 @@ For `#` requests, padd sends your request, OS, shell, current folder and the nam
 
 `/fix` also sends the last command and the last screenful of what it printed, so only use it on output you're happy to share with your provider.
 
+Web search is off unless you turn it on with `/web`. When it's on and the AI decides to search, the search engine sees words from your request. Anthropic and OpenAI run the search themselves and bill it to your key (Anthropic charges about $0.01 per search; padd allows at most 3 per request). Ollama and OpenCode Zen can't search by themselves, so padd uses [Ollama's web search](https://docs.ollama.com/web-search), which needs a free ollama.com key; your model needs tool calling. If the model or account can't search, padd answers without the web.
+
 History suggestions run locally from your shell's history file. AI autocomplete is off unless you turn it on with `/autocomplete`. When it's on, each pause while typing sends the line you've typed, your OS, shell, folder and visible file names to your provider (and costs a small request).
 
 When you add a key, `/provider` asks where to keep it: the macOS Keychain or Linux Secret Service (the default), or a private file, `~/.config/padd/credentials.toml`, readable only by you. If no keychain is available, the file is used. padd reads the key once when it starts, so the keychain asks at most once per session. macOS asks again after each padd upgrade, because the new binary is a different app to the Keychain; pick the file in `/provider` if you'd rather it never asked.
@@ -112,6 +116,7 @@ provider = "anthropic"
 model = "..."
 suggestions = true       # set to false if you already use zsh-autosuggestions or fish
 ai_autocomplete = false  # same as /autocomplete
+web_search = false       # same as /web
 ```
 
 Set `PADD_DEBUG=1` to log what the model replied and what padd sent to your shell in `~/.config/padd/debug.log`.

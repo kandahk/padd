@@ -18,6 +18,11 @@ pub struct Config {
     /// default because each pause is a request to your provider.
     #[serde(default)]
     pub ai_autocomplete: bool,
+    /// Let `#` and `padd ask` search the web when the AI thinks it needs to.
+    /// Off by default because searches cost money and send your request to a
+    /// search engine.
+    #[serde(default)]
+    pub web_search: bool,
 }
 
 fn default_true() -> bool {
