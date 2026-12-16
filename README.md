@@ -97,6 +97,10 @@ The [paddterm.dev](https://paddterm.dev) page and `install.sh` live in `site/` a
 
 Push a tag like `v0.1.0`. The Release workflow builds macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64) binaries, attaches them to a GitHub release and generates a filled-in `padd.rb` Homebrew formula. Copy that file to `Formula/padd.rb` in a `kandahk/homebrew-padd` repository to publish the tap. Homebrew can only download from a public repository.
 
+## Contributing
+
+Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Commits need a DCO sign-off (`git commit -s`).
+
 ## License
 
 MIT
