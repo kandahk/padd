@@ -67,11 +67,55 @@ impl ProviderKind {
 }
 
 /// Checks the credentials by listing models, and returns the model ids.
+/// Tidies an address typed by the user: adds http:// if missing and drops
+/// a trailing slash or API path, so "localhost:11434/v1/" works for Ollama.
+pub fn normalize_base_url(kind: ProviderKind, raw: &str) -> String {
+    let mut url = raw.trim().to_string();
+    if url.is_empty() {
+        return kind.default_base_url().to_string();
+    }
+    if !url.contains("://") {
+        url = format!("http://{url}");
+    }
+    if kind == ProviderKind::Ollama {
+        loop {
+            let t = url.trim_end_matches('/');
+            let stripped = t
+                .strip_suffix("/api/tags")
+                .or_else(|| t.strip_suffix("/v1"))
+                .or_else(|| t.strip_suffix("/api"));
+            match stripped {
+                Some(s) => url = s.to_string(),
+                None => break,
+            }
+        }
+    }
+    url.trim_end_matches('/').to_string()
+}
+
+/// True for addresses on this machine. Requests to them skip any HTTP proxy,
+/// which would otherwise swallow them (a common cause of "can't reach Ollama").
+pub fn is_local(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_string()))
+        .is_some_and(|h| h == "localhost" || h == "::1" || h.starts_with("127.") || h == "0.0.0.0")
+}
+
+/// An HTTP client for `base_url`, with no proxy for local addresses.
+pub fn http_client(base_url: &str, timeout: Duration) -> Result<reqwest::blocking::Client> {
+    let mut b = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+        .user_agent(concat!("padd/", env!("CARGO_PKG_VERSION")));
+    if is_local(base_url) {
+        b = b.no_proxy();
+    }
+    Ok(b.build()?)
+}
+
 pub fn verify(kind: ProviderKind, base_url: &str, key: Option<&str>) -> Result<Vec<String>> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent(concat!("padd/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+    let client = http_client(base_url, Duration::from_secs(15))?;
     let base = base_url.trim_end_matches('/');
 
     let req = match kind {
@@ -97,6 +141,33 @@ pub fn verify(kind: ProviderKind, base_url: &str, key: Option<&str>) -> Result<V
     }
     let body: serde_json::Value = resp.json().context("unexpected response")?;
     Ok(parse_models(kind, &body))
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    #[test]
+    fn tidies_addresses() {
+        let o = ProviderKind::Ollama;
+        assert_eq!(
+            normalize_base_url(o, "localhost:11434"),
+            "http://localhost:11434"
+        );
+        assert_eq!(
+            normalize_base_url(o, " http://127.0.0.1:11434/v1/ "),
+            "http://127.0.0.1:11434"
+        );
+        assert_eq!(
+            normalize_base_url(o, "http://box:11434/api/tags"),
+            "http://box:11434"
+        );
+        assert_eq!(normalize_base_url(o, ""), "http://localhost:11434");
+        assert!(is_local("http://localhost:11434"));
+        assert!(is_local("http://127.0.0.1:11434"));
+        assert!(is_local("http://[::1]:11434"));
+        assert!(!is_local("https://api.openai.com/v1"));
+    }
 }
 
 pub fn parse_models(kind: ProviderKind, body: &serde_json::Value) -> Vec<String> {

@@ -53,16 +53,13 @@ impl Client {
         } else {
             None
         };
-        let http = reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(120))
-            .user_agent(concat!("padd/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let http = crate::providers::http_client(&cfg.base_url(), Duration::from_secs(120))?;
         Ok(Self { cfg, key, http })
     }
 
     pub fn load() -> Result<Self> {
-        let cfg = crate::config::load()?.context("not logged in. Run `padd login`.")?;
+        let cfg = crate::config::load()?
+            .context("no AI provider set yet. Type /provider inside padd, or run `padd login`.")?;
         Self::from_config(cfg)
     }
 
