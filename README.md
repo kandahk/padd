@@ -6,21 +6,7 @@ padd runs your own shell (zsh, bash or fish) and turns plain English into comman
 
 Website: [paddterm.dev](https://paddterm.dev)
 
-```text
-~/projects $ # 5 largest files here
-~/projects $ du -ah . | sort -rh | head -5
-1.2G  ./video/raw.mov
-640M  ./backups/db.tar.gz
-...
-~/projects $ # now delete the backups older than a week
-⚠ This command needs a yes because it deletes files:
-  find ./backups -mtime +7 -delete
-  Run it? [y]es, [e]dit, [?] explain, [N]o: y
-~/projects $ cat config.yml
-cat: config.yml: No such file or directory
-~/projects $ /fix
-~/projects $ cat config.yaml
-```
+![padd turning "# find files over 1GB here" into a find command and running it](site/demo/hero.gif)
 
 ## Features
 
@@ -35,6 +21,14 @@ cat: config.yml: No such file or directory
 - **Web search when it helps**: turn on `/web` and padd can look things up, like the latest install steps for a tool. While it searches, padd shows "searching the web…".
 - **Ask anything**: `#` also answers short questions, including how to use padd itself (`# how do I switch models in padd?`).
 - **Your provider, your key**: Anthropic, OpenAI, OpenCode Zen, or local models through Ollama (no key). Switch any time with `/provider`.
+
+### See it work
+
+| Risky commands wait for a yes | Follow-ups and `/fix` |
+| --- | --- |
+| ![padd asking before an rm -rf, then explaining it](site/demo/safety.gif) | ![a follow-up request, then /fix repairing a typo](site/demo/followup-fix.gif) |
+
+![the /provider menu with Anthropic, OpenAI, OpenCode Zen and Ollama](site/demo/providers.gif)
 
 With `/web` on:
 

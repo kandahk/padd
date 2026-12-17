@@ -86,6 +86,12 @@
   .warn { color: var(--amber); }
   .b { font-weight: 700; }
 
+  .demo { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); }
+  .demo.hero { margin: 44px 0 8px; box-shadow: 0 30px 80px -30px rgba(0,0,0,.8); }
+  .demos { display: grid; gap: 28px; }
+  .demos figure { margin: 0; }
+  .demos figcaption { color: var(--muted); font-size: 14px; margin-top: 10px; }
+
   section { padding: 56px 0 8px; }
   h2 { font-size: 28px; letter-spacing: -0.02em; margin: 0 0 8px; }
   .sub { color: var(--muted); margin: 0 0 28px; }
@@ -136,22 +142,7 @@
     </div>
     <p class="small">macOS and Linux. Then run <code>padd</code> and pick a provider.</p>
 
-    <div class="term" aria-label="Example padd session">
-      <div class="bar"><i></i><i></i><i></i></div>
-<div class="screen"><span class="ps">~/projects $</span> <span class="ask"># 5 largest files here</span>
-<span class="ps">~/projects $</span> du -ah . | sort -rh | head -5
-<span class="dim">1.2G  ./video/raw.mov
-640M  ./backups/db.tar.gz
-...</span>
-<span class="ps">~/projects $</span> <span class="ask"># now delete the backups older than a week</span>
-<span class="warn">⚠ This command needs a yes because it deletes files:</span>
-  <span class="b">find ./backups -mtime +7 -delete</span>
-  Run it? [y]es, [e]dit, [?] explain, [N]o: <span class="b">y</span>
-<span class="ps">~/projects $</span> cat config.yml
-<span class="dim">cat: config.yml: No such file or directory</span>
-<span class="ps">~/projects $</span> <span class="ask">/fix</span>
-<span class="ps">~/projects $</span> cat config.yaml</div>
-    </div>
+    <img class="demo hero" src="demo/hero.gif" width="1270" height="760" alt="padd turning '# find files over 1GB here' into a find command and running it">
   </header>
 
   <section id="features">
@@ -167,6 +158,16 @@
       <div class="card"><h3><code>#?</code> explain first</h3><p>See what a command does, part by part, before you decide to run it. Or answer <code>?</code> at any risky prompt.</p></div>
       <div class="card"><h3>Autocomplete</h3><p>Grey suggestions from your history as you type. Turn on <code>/autocomplete</code> to let the AI finish lines too.</p></div>
       <div class="card"><h3>Headless</h3><p><code>padd # list open ports</code> works from any shell or script, with <code>-p</code> to print only and <code>-y</code> to allow risky commands.</p></div>
+    </div>
+  </section>
+
+  <section id="demo">
+    <h2>See it work</h2>
+    <p class="sub">Risky commands wait for you, follow-ups just work, and <code>/fix</code> repairs what broke.</p>
+    <div class="demos">
+      <figure><img class="demo" src="demo/safety.gif" width="1270" height="760" loading="lazy" alt="padd asking before running an rm -rf command, then explaining it"><figcaption>Risky commands wait for your yes, and <code>?</code> explains them.</figcaption></figure>
+      <figure><img class="demo" src="demo/followup-fix.gif" width="1270" height="760" loading="lazy" alt="A follow-up request, then /fix repairing a mistyped file name"><figcaption>Follow-ups, and <code>/fix</code> for the last failed command.</figcaption></figure>
+      <figure><img class="demo" src="demo/providers.gif" width="1270" height="760" loading="lazy" alt="The /provider menu listing Anthropic, OpenAI, OpenCode Zen and Ollama"><figcaption>Switch provider, model or key with <code>/provider</code>.</figcaption></figure>
     </div>
   </section>
 
