@@ -7,6 +7,10 @@ set -e
 D="${PADD_DEMO:-/Users/Shared/padd-demo}"
 REAL_HOME="$HOME"
 rm -rf "$D"
+# /Users/Shared is writable by every user: create the folder fresh (fails if
+# someone else made it first), private to you, and make sure it's really yours.
+mkdir -m 700 "$D"
+if [ ! -O "$D" ] || [ -L "$D" ]; then echo "setup.sh: $D is not yours, stopping" >&2; exit 1; fi
 mkdir -p "$D/zdot" "$D/projects/backups" "$D/projects/logs" "$D/projects/web/node_modules/left-pad" "$D/projects/api/node_modules/express" "$D/projects/video"
 
 # Clean zsh: short prompt, demo-only history, no plugins.
