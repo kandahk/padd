@@ -10,7 +10,7 @@ Set TypingSpeed 55ms
 Set WindowBar Colorful
 
 Hide
-Type "export ZDOTDIR=$HOME/padd-demo/zdot HISTFILE=$HOME/padd-demo/zdot/.zsh_history && cd ~/padd-demo/projects && padd" Enter
+Type "export PATH=/Users/Shared/padd-demo/stubbin:$PATH HOME=/Users/Shared/padd-demo ZDOTDIR=/Users/Shared/padd-demo/zdot HISTFILE=/Users/Shared/padd-demo/zdot/.zsh_history && cd ~/projects && padd" Enter
 Sleep 3s
 Type "clear" Enter
 Sleep 500ms
@@ -18,7 +18,7 @@ Show
 Sleep 800ms
 Type "/web" Sleep 400ms Enter
 Sleep 1500ms
-Type "# install the latest bun" Sleep 400ms Enter
+Type "# look up the newest bun release and install that version" Sleep 400ms Enter
 Wait+Screen@60s /\[y\]es/
 Sleep 3s
 # Don't really install it.

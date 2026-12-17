@@ -10,12 +10,12 @@ Set TypingSpeed 55ms
 Set WindowBar Colorful
 
 Hide
-Type "export ZDOTDIR=$HOME/padd-demo/zdot HISTFILE=$HOME/padd-demo/zdot/.zsh_history && cd ~/padd-demo/projects && padd" Enter
+Type "export HOME=/Users/Shared/padd-demo ZDOTDIR=/Users/Shared/padd-demo/zdot HISTFILE=/Users/Shared/padd-demo/zdot/.zsh_history && cd ~/projects && padd" Enter
 Sleep 3s
 Type "clear" Enter
 Sleep 500ms
 Show
 Sleep 800ms
-Type "# find files over 1GB here" Sleep 400ms Enter
+Type "# find files over 1GB here, with size and path" Sleep 400ms Enter
 Wait+Screen@40s /raw\.mov/
 Sleep 4s

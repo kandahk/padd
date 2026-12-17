@@ -10,7 +10,7 @@ Set TypingSpeed 55ms
 Set WindowBar Colorful
 
 Hide
-Type "export ZDOTDIR=$HOME/padd-demo/zdot HISTFILE=$HOME/padd-demo/zdot/.zsh_history && cd ~/padd-demo/projects && padd" Enter
+Type "export HOME=/Users/Shared/padd-demo ZDOTDIR=/Users/Shared/padd-demo/zdot HISTFILE=/Users/Shared/padd-demo/zdot/.zsh_history && cd ~/projects && padd" Enter
 Sleep 3s
 Type "clear" Enter
 Sleep 500ms
@@ -30,7 +30,5 @@ Sleep 1500ms
 Type "/fix" Sleep 400ms Enter
 Wait+Screen@40s /cat config\.yaml/
 Sleep 1500ms
-# If /fix only types the fixed command, this Enter runs it; if it already ran, it's a blank line.
-Enter
 Wait+Screen@20s /port: 8080/
 Sleep 3s

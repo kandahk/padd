@@ -10,17 +10,17 @@ Set TypingSpeed 55ms
 Set WindowBar Colorful
 
 Hide
-Type "export ZDOTDIR=$HOME/padd-demo/zdot HISTFILE=$HOME/padd-demo/zdot/.zsh_history && cd ~/padd-demo/projects && padd" Enter
+Type "export HOME=/Users/Shared/padd-demo ZDOTDIR=/Users/Shared/padd-demo/zdot HISTFILE=/Users/Shared/padd-demo/zdot/.zsh_history && cd ~/projects && padd" Enter
 Sleep 3s
 Type "clear" Enter
 Sleep 500ms
 Show
 Sleep 800ms
-Type "# get the top 5 Hacker News stories with curl and show them as a numbered list" Sleep 400ms Enter
-# Multi-line or risky steps ask first (single key, no Enter). If a take
-# asks more than once, add another Wait + Type "y", or re-record.
+Type "# get the top 5 Hacker News stories, then sum up what they're about" Sleep 400ms Enter
+# padd runs each step (shown as "step N:") and ends with a "padd: ..." summary.
+# A step that pipes into python or runs several lines asks first (one key, no Enter).
 Wait+Screen@60s /\[y\]es/
-Sleep 1500ms
+Sleep 2s
 Type "y"
-Wait+Screen@120s /(?m)^\s*5[.)]/
-Sleep 4s
+Wait+Screen@120s /padd: /
+Sleep 5s
