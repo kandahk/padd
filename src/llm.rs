@@ -85,6 +85,9 @@ impl Client {
                 secrets::get(cfg.provider.id())?
                     .context("no API key saved. Run `padd login` or `/provider`.")?,
             )
+        } else if cfg.provider.takes_key() {
+            // Optional (a custom server may need none).
+            secrets::get(cfg.provider.id()).ok().flatten()
         } else {
             None
         };
@@ -136,6 +139,23 @@ impl Client {
             ProviderKind::Anthropic => self.anthropic(req, false, on_text),
             _ => self.openai_compatible(req, on_text),
         }
+    }
+
+    /// A POST to the chat completions endpoint, with the key if there is one.
+    fn chat_completions(&self) -> reqwest::blocking::RequestBuilder {
+        let mut r = self
+            .http
+            .post(format!("{}/chat/completions", self.base_url()));
+        if let Some(k) = &self.key {
+            r = r.bearer_auth(k);
+        }
+        if self.cfg.provider == ProviderKind::OpenRouter {
+            // OpenRouter's optional app attribution.
+            r = r
+                .header("HTTP-Referer", "https://paddterm.dev")
+                .header("X-Title", "padd");
+        }
+        r
     }
 
     fn base_url(&self) -> String {
@@ -274,16 +294,11 @@ impl Client {
             if calls < MAX_SEARCHES {
                 body["tools"] = tools.clone();
             }
-            let mut r = self
-                .http
-                .post(format!("{}/chat/completions", self.base_url()))
-                .json(&body);
-            if let Some(k) = &self.key {
-                r = r.bearer_auth(k);
-            }
-            let resp = r
+            let resp = self
+                .chat_completions()
+                .json(&body)
                 .send()
-                .with_context(|| format!("could not reach {}", self.cfg.provider.label()))?;
+                .with_context(|| format!("could not reach {}", self.cfg.provider.name()))?;
             let v: Value = check(resp)?.json()?;
             let msg = &v["choices"][0]["message"];
             let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
@@ -326,16 +341,11 @@ impl Client {
             "stream": true,
             "messages": messages,
         });
-        let mut r = self
-            .http
-            .post(format!("{}/chat/completions", self.base_url()))
-            .json(&body);
-        if let Some(k) = &self.key {
-            r = r.bearer_auth(k);
-        }
-        let resp = r
+        let resp = self
+            .chat_completions()
+            .json(&body)
             .send()
-            .with_context(|| format!("could not reach {}", self.cfg.provider.label()))?;
+            .with_context(|| format!("could not reach {}", self.cfg.provider.name()))?;
         read_sse(check(resp)?, on_text, |v| {
             if let Some(msg) = v["error"]["message"].as_str() {
                 return Err(anyhow::anyhow!("{msg}"));

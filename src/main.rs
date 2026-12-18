@@ -130,7 +130,7 @@ fn run() -> Result<()> {
             match config::load() {
                 Ok(Some(cfg)) if login::is_ready().unwrap_or(false) => println!(
                     "padd is running your shell ({} · {}). Start a line with # to ask in plain English, or /help. Type `exit` to leave.",
-                    cfg.provider.label(),
+                    cfg.provider.name(),
                     cfg.model
                 ),
                 Ok(_) => println!(
