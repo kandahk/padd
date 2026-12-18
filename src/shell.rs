@@ -688,7 +688,7 @@ fn toggle_ai_autocomplete(flag: &AtomicBool) {
                 "\r\n\x1b[2mpadd: AI autocomplete is on. When you pause while typing, padd sends the line, \
                  your folder and its file names to {} and shows a grey suggestion. \
                  Right arrow accepts it. Type /autocomplete again to turn it off.\x1b[0m\r\n",
-                c.provider.label()
+                c.provider.name()
             ));
         }
         Ok(_) => {

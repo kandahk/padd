@@ -20,7 +20,7 @@ Website: [paddterm.dev](https://paddterm.dev)
 - **Headless**: `padd # list open ports` works from any shell or script, with `-p` to print only and `-y` to allow risky commands.
 - **Web search when it helps**: turn on `/web` and padd can look things up, like the latest install steps for a tool. While it searches, padd shows "searching the web…".
 - **Ask anything**: `#` also answers short questions, including how to use padd itself (`# how do I switch models in padd?`).
-- **Your provider, your key**: Anthropic, OpenAI, OpenCode Zen, or local models through Ollama (no key). Switch any time with `/provider`.
+- **Your provider, your key**: Anthropic, OpenAI, Google Gemini, the OpenRouter and Vercel AI gateways, OpenCode Zen, local models through Ollama (no key), or any OpenAI-compatible server (LiteLLM, Portkey, Cloudflare AI Gateway, Groq, Together, LM Studio and more). Switch any time with `/provider`.
 
 ### See it work
 
@@ -28,7 +28,7 @@ Website: [paddterm.dev](https://paddterm.dev)
 | --- | --- |
 | ![padd asking before an rm -rf, then explaining it](site/demo/safety.gif) | ![a follow-up request, then /fix repairing a typo](site/demo/followup-fix.gif) |
 
-![the /provider menu with Anthropic, OpenAI, OpenCode Zen and Ollama](site/demo/providers.gif)
+![the /provider menu](site/demo/providers.gif)
 
 With `/web` on:
 
@@ -109,7 +109,7 @@ In a multi-step task, each step's output (the last 6,000 characters) also goes t
 
 `/fix` also sends the last command and the last screenful of what it printed, so only use it on output you're happy to share with your provider.
 
-Web search is off unless you turn it on with `/web`. When it's on and the AI decides to search, the search engine sees words from your request. Anthropic and OpenAI run the search themselves and bill it to your key (Anthropic charges about $0.01 per search; padd allows at most 3 per request). Ollama and OpenCode Zen can't search by themselves, so padd uses [Ollama's web search](https://docs.ollama.com/web-search), which needs a free ollama.com key; your model needs tool calling. If the model or account can't search, padd answers without the web.
+Web search is off unless you turn it on with `/web`. When it's on and the AI decides to search, the search engine sees words from your request. Anthropic and OpenAI run the search themselves and bill it to your key (Anthropic charges about $0.01 per search; padd allows at most 3 per request). The other providers can't search for padd by themselves, so padd uses [Ollama's web search](https://docs.ollama.com/web-search), which needs a free ollama.com key; your model needs tool calling. If the model or account can't search, padd answers without the web.
 
 History suggestions run locally from your shell's history file. AI autocomplete is off unless you turn it on with `/autocomplete`. When it's on, each pause while typing sends the line you've typed, your OS, shell, folder and visible file names to your provider (and costs a small request).
 

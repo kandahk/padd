@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>padd: make your terminal agentic</title>
-<meta name="description" content="padd is an open-source AI terminal companion. Start a line with # and say what you want. Bring your own Anthropic, OpenAI, OpenCode or Ollama key.">
+<meta name="description" content="padd is an open-source AI terminal companion. Start a line with # and say what you want. Bring your own Anthropic, OpenAI, Gemini, OpenRouter or Ollama key.">
 <meta property="og:title" content="padd: make your terminal agentic">
 <meta property="og:description" content="Start a line with # and say what you want. Open source, bring your own key, macOS and Linux.">
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -167,13 +167,13 @@
     <div class="demos">
       <figure><img class="demo" src="demo/safety.gif" width="1270" height="760" loading="lazy" alt="padd asking before running an rm -rf command, then explaining it"><figcaption>Risky commands wait for your yes, and <code>?</code> explains them.</figcaption></figure>
       <figure><img class="demo" src="demo/followup-fix.gif" width="1270" height="760" loading="lazy" alt="A follow-up request, then /fix repairing a mistyped file name"><figcaption>Follow-ups, and <code>/fix</code> for the last failed command.</figcaption></figure>
-      <figure><img class="demo" src="demo/providers.gif" width="1270" height="760" loading="lazy" alt="The /provider menu listing Anthropic, OpenAI, OpenCode Zen and Ollama"><figcaption>Switch provider, model or key with <code>/provider</code>.</figcaption></figure>
+      <figure><img class="demo" src="demo/providers.gif" width="1270" height="760" loading="lazy" alt="The /provider menu listing AI providers"><figcaption>Switch provider, model or key with <code>/provider</code>.</figcaption></figure>
     </div>
   </section>
 
   <section id="web">
     <h2>Looks things up when it needs to</h2>
-    <p class="sub">With <code>/web</code> on, the AI decides when a request needs the web. Anthropic and OpenAI search with your own key; Ollama and OpenCode Zen use Ollama's free web search.</p>
+    <p class="sub">With <code>/web</code> on, the AI decides when a request needs the web. Anthropic and OpenAI search with your own key; other providers use Ollama's free web search.</p>
     <div class="term" aria-label="Example of padd searching the web">
       <div class="bar"><i></i><i></i><i></i></div>
 <div class="screen"><span class="ps">~/projects $</span> <span class="ask">/web</span>
@@ -190,7 +190,7 @@
     <h2>Bring your own key</h2>
     <p class="sub">Switch any time with <code>/provider</code>. Keys stay in your system keychain, or in a private file if you prefer.</p>
     <div class="providers">
-      <span class="chip">Anthropic</span><span class="chip">OpenAI</span><span class="chip">OpenCode Zen</span><span class="chip">Ollama (local, no key)</span>
+      <span class="chip">Anthropic</span><span class="chip">OpenAI</span><span class="chip">Google Gemini</span><span class="chip">OpenRouter</span><span class="chip">Vercel AI Gateway</span><span class="chip">OpenCode Zen</span><span class="chip">Ollama (local, no key)</span><span class="chip">Any OpenAI-compatible server</span>
     </div>
   </section>
 

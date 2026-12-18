@@ -6,13 +6,13 @@ Typed at the start of a line inside padd:
 - `/fix`: fix the last command that failed, using its output.
 - `/new`: forget earlier requests.
 - `/autocomplete`: turn AI autocomplete on or off (off by default). History suggestions show in grey; Right arrow or End accepts.
-- `/web`: turn web search on or off (off by default). When on, # and `padd ask` may search the web when they need current facts. Anthropic and OpenAI search themselves; Ollama and OpenCode Zen use Ollama's web search with a free ollama.com key.
-- `/provider`: switch provider (Anthropic, OpenAI, OpenCode Zen, Ollama), model or API key, and choose where the key is kept (system keychain, or the private file ~/.config/padd/credentials.toml, which never prompts).
+- `/web`: turn web search on or off (off by default). When on, # and `padd ask` may search the web when they need current facts. Anthropic and OpenAI search themselves; the other providers use Ollama's web search with a free ollama.com key.
+- `/provider`: switch provider (Anthropic, OpenAI, Google Gemini, OpenRouter, Vercel AI Gateway, OpenCode Zen, Ollama, or any OpenAI-compatible server such as LiteLLM, Groq or LM Studio), model or API key, and choose where the key is kept (system keychain, or the private file ~/.config/padd/credentials.toml, which never prompts).
 - `/help`: list these.
 Typing `padd` inside padd restarts it in the same folder.
 
 From any shell: `padd` (start), `padd # <request>` or `padd run <request>` (one-off; -p prints the command only, -y allows risky commands), `padd login` (alias `padd provider`), `padd ask <question>`, `padd logout`, `padd status`, `padd --version`.
 
-Settings: ~/.config/padd/config.toml with provider, model, base_url (Ollama), suggestions = true|false (history suggestions), ai_autocomplete = true|false, web_search = true|false. PADD_DEBUG=1 logs to ~/.config/padd/debug.log.
+Settings: ~/.config/padd/config.toml with provider, model, base_url (Ollama or a custom server), suggestions = true|false (history suggestions), ai_autocomplete = true|false, web_search = true|false. PADD_DEBUG=1 logs to ~/.config/padd/debug.log.
 
 Privacy: a # request sends the request, OS, shell, folder and visible file names, plus the last few # requests; never file contents, hidden files or shell history. /fix also sends the failed command's output. With /web on, the search engine also sees words from the request.

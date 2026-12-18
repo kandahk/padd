@@ -99,18 +99,18 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
     let same = current.filter(|c| c.provider == kind);
 
     let mut base_url = None;
-    let mut ask_address = kind == ProviderKind::Ollama;
+    let mut ask_address = kind.asks_address();
 
     // Switching back to a provider used before: offer the saved key.
     let mut saved = None;
-    if kind.needs_key()
+    if kind.takes_key()
         && let Some(k) = secrets::get(kind.id()).unwrap_or_else(|e| {
             println!("  Could not read the saved key: {e:#}");
             None
         })
     {
         match Confirm::with_theme(theme)
-            .with_prompt(format!("Use your saved {} key?", kind.label()))
+            .with_prompt(format!("Use your saved {} key?", kind.name()))
             .default(true)
             .interact_opt()?
         {
@@ -126,8 +126,13 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
                 .clone()
                 .or_else(|| same.and_then(|c| c.base_url.clone()))
                 .unwrap_or_else(|| kind.default_base_url().to_string());
+            let prompt = if kind == ProviderKind::Custom {
+                "Server address (its OpenAI-compatible base URL, usually ending in /v1)"
+            } else {
+                "Ollama address"
+            };
             let url: String = Input::with_theme(theme)
-                .with_prompt("Ollama address")
+                .with_prompt(prompt)
                 .default(start)
                 .interact_text()?;
             base_url = Some(providers::normalize_base_url(kind, &url));
@@ -144,7 +149,7 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
                 println!("  Get a key at {url}");
             }
             let k = Password::with_theme(theme)
-                .with_prompt(format!("{} API key (leave empty to cancel)", kind.label()))
+                .with_prompt(format!("{} API key (leave empty to cancel)", kind.name()))
                 .allow_empty_password(true)
                 .interact()?;
             let k = clean_key(&k);
@@ -152,10 +157,16 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
                 return Ok(Setup::Cancel);
             }
             Some(k)
+        } else if kind.takes_key() {
+            let k = Password::with_theme(theme)
+                .with_prompt("API key (leave empty if the server needs none)")
+                .allow_empty_password(true)
+                .interact()?;
+            Some(clean_key(&k)).filter(|k| !k.is_empty())
         } else {
             None
         };
-        print!("  Checking with {}... ", kind.label());
+        print!("  Checking with {}... ", kind.name());
         let _ = std::io::Write::flush(&mut std::io::stdout());
         match providers::verify(kind, &effective_url, key.as_deref()) {
             Ok(models) if !models.is_empty() => {
@@ -168,10 +179,20 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
                     println!(
                         "  Ollama has no models yet. In another terminal, run `ollama pull llama3.2`."
                     );
+                } else if kind == ProviderKind::Custom {
+                    println!("  The server didn't list any models.");
                 } else {
-                    println!("  {} returned no models for this key.", kind.label());
+                    println!("  {} returned no models for this key.", kind.name());
                 }
-                match after_failure(theme, &["Check again"])? {
+                let mut options = vec!["Check again"];
+                if kind == ProviderKind::Custom {
+                    options.push("Type the model name");
+                }
+                match after_failure(theme, &options)? {
+                    Ok(1) => match ask_model_name(theme)? {
+                        Some(m) => break (key, vec![m]),
+                        None => saved = key,
+                    },
                     Ok(_) => saved = key,
                     Err(s) => return Ok(s),
                 }
@@ -185,6 +206,23 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
                     match after_failure(theme, &["Try again", "Change the address"])? {
                         Ok(0) => {}
                         Ok(_) => ask_address = true,
+                        Err(s) => return Ok(s),
+                    }
+                } else if kind == ProviderKind::Custom {
+                    println!(
+                        "  Check the address and that the server is running. Some servers don't list models; you can type the name instead."
+                    );
+                    match after_failure(
+                        theme,
+                        &["Try again", "Change the address", "Type the model name"],
+                    )? {
+                        Ok(0) => {}
+                        Ok(1) => ask_address = true,
+                        Ok(_) => {
+                            if let Some(m) = ask_model_name(theme)? {
+                                break (key, vec![m]);
+                            }
+                        }
                         Err(s) => return Ok(s),
                     }
                 }
@@ -249,8 +287,18 @@ fn setup(kind: ProviderKind, current: Option<&Config>, theme: &ColorfulTheme) ->
         web_search: current.is_some_and(|c| c.web_search),
     };
     config::save(&cfg)?;
-    println!("  Using {} with {}.", kind.label(), cfg.model);
+    println!("  Using {} with {}.", kind.name(), cfg.model);
     Ok(Setup::Done(cfg))
+}
+
+/// For servers that don't list their models. None if left empty.
+fn ask_model_name(theme: &ColorfulTheme) -> Result<Option<String>> {
+    let m: String = Input::with_theme(theme)
+        .with_prompt("Model name (as the server expects it)")
+        .allow_empty(true)
+        .interact_text()?;
+    let m = m.trim().to_string();
+    Ok(Some(m).filter(|m| !m.is_empty()))
 }
 
 /// Says what stayed in place after a cancelled login.
@@ -258,7 +306,7 @@ pub fn print_cancelled() {
     match config::load().ok().flatten() {
         Some(c) => println!(
             "  Cancelled. Still using {} with {}.",
-            c.provider.label(),
+            c.provider.name(),
             c.model
         ),
         None => println!("  Cancelled."),
@@ -269,7 +317,7 @@ pub fn logout() -> Result<()> {
     match config::load()? {
         Some(cfg) => {
             secrets::delete(cfg.provider.id())?;
-            println!("Removed saved credentials for {}.", cfg.provider.label());
+            println!("Removed saved credentials for {}.", cfg.provider.name());
         }
         None => println!("Not logged in."),
     }
@@ -279,10 +327,12 @@ pub fn logout() -> Result<()> {
 pub fn status() -> Result<()> {
     match config::load()? {
         Some(cfg) => {
-            let key = if !cfg.provider.needs_key() {
+            let key = if !cfg.provider.takes_key() {
                 "not needed"
             } else if secrets::get(cfg.provider.id())?.is_some() {
                 "saved"
+            } else if !cfg.provider.needs_key() {
+                "none"
             } else {
                 "missing (run `padd login`)"
             };
@@ -325,7 +375,7 @@ pub fn toggle_web() -> Result<()> {
         return Ok(());
     }
 
-    let label = cfg.provider.label();
+    let label = cfg.provider.name();
     if !llm::native_web_search(cfg.provider) && secrets::get(llm::OLLAMA_WEB_ACCOUNT)?.is_none() {
         println!("  {label} can't search the web by itself, so padd uses Ollama's web search.");
         println!("  It needs a free key: https://ollama.com/settings/keys");

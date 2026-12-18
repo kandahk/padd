@@ -7,7 +7,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 Open an issue at https://github.com/kandahk/padd/issues with:
 
 - your OS, terminal and shell (for example macOS 15, Ghostty, zsh)
-- `padd --version` and your provider (Anthropic, OpenAI, OpenCode Zen or Ollama)
+- `padd --version` and your provider (Anthropic, OpenAI, Google, OpenRouter, Ollama, ...)
 - what you typed, what you expected and what happened
 
 If it's about what padd typed or sent, run padd with `PADD_DEBUG=1` and attach the relevant lines of `~/.config/padd/debug.log`. Check them first: they include your requests and the commands padd ran. Never paste API keys.

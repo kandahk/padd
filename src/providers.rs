@@ -8,19 +8,51 @@ pub enum ProviderKind {
     Anthropic,
     OpenAI,
     OpenCode,
+    Google,
+    OpenRouter,
+    Vercel,
     Ollama,
+    /// Any server that speaks the OpenAI chat completions format: LiteLLM,
+    /// Portkey, Cloudflare AI Gateway, Groq, Together, LM Studio and others.
+    Custom,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 4] =
-        [Self::Anthropic, Self::OpenAI, Self::OpenCode, Self::Ollama];
+    pub const ALL: [ProviderKind; 8] = [
+        Self::Anthropic,
+        Self::OpenAI,
+        Self::Google,
+        Self::OpenRouter,
+        Self::Vercel,
+        Self::OpenCode,
+        Self::Ollama,
+        Self::Custom,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Anthropic => "Anthropic (Claude)",
             Self::OpenAI => "OpenAI",
             Self::OpenCode => "OpenCode Zen",
+            Self::Google => "Google (Gemini)",
+            Self::OpenRouter => "OpenRouter (one key, hundreds of models)",
+            Self::Vercel => "Vercel AI Gateway",
             Self::Ollama => "Ollama (local models)",
+            Self::Custom => "Other OpenAI-compatible (LiteLLM, Groq, LM Studio, ...)",
+        }
+    }
+
+    /// A short name for messages ("Checking with OpenRouter...").
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Anthropic",
+            Self::OpenAI => "OpenAI",
+            Self::OpenCode => "OpenCode Zen",
+            Self::Google => "Google",
+            Self::OpenRouter => "OpenRouter",
+            Self::Vercel => "Vercel AI Gateway",
+            Self::Ollama => "Ollama",
+            Self::Custom => "your server",
         }
     }
 
@@ -29,7 +61,11 @@ impl ProviderKind {
             Self::Anthropic => "anthropic",
             Self::OpenAI => "openai",
             Self::OpenCode => "opencode",
+            Self::Google => "google",
+            Self::OpenRouter => "openrouter",
+            Self::Vercel => "vercel",
             Self::Ollama => "ollama",
+            Self::Custom => "custom",
         }
     }
 
@@ -38,12 +74,28 @@ impl ProviderKind {
             Self::Anthropic => "https://api.anthropic.com",
             Self::OpenAI => "https://api.openai.com/v1",
             Self::OpenCode => "https://opencode.ai/zen/v1",
+            Self::Google => "https://generativelanguage.googleapis.com/v1beta/openai",
+            Self::OpenRouter => "https://openrouter.ai/api/v1",
+            Self::Vercel => "https://ai-gateway.vercel.sh/v1",
             Self::Ollama => "http://localhost:11434",
+            Self::Custom => "http://localhost:4000/v1",
         }
     }
 
+    /// Whether a key is required. A custom server may not need one, so
+    /// padd asks for it there but lets it stay empty.
     pub fn needs_key(self) -> bool {
-        !matches!(self, Self::Ollama)
+        !matches!(self, Self::Ollama | Self::Custom)
+    }
+
+    /// Whether padd asks for a key at all (required or optional).
+    pub fn takes_key(self) -> bool {
+        self != Self::Ollama
+    }
+
+    /// Whether padd asks for the server's address during setup.
+    pub fn asks_address(self) -> bool {
+        matches!(self, Self::Ollama | Self::Custom)
     }
 
     pub fn key_url(self) -> Option<&'static str> {
@@ -51,7 +103,10 @@ impl ProviderKind {
             Self::Anthropic => Some("https://console.anthropic.com/settings/keys"),
             Self::OpenAI => Some("https://platform.openai.com/api-keys"),
             Self::OpenCode => Some("https://opencode.ai/auth"),
-            Self::Ollama => None,
+            Self::Google => Some("https://aistudio.google.com/apikey"),
+            Self::OpenRouter => Some("https://openrouter.ai/settings/keys"),
+            Self::Vercel => Some("https://vercel.com/dashboard (AI Gateway > API Keys)"),
+            Self::Ollama | Self::Custom => None,
         }
     }
 
@@ -60,7 +115,12 @@ impl ProviderKind {
     fn preferred_models(self) -> &'static [&'static str] {
         match self {
             Self::Anthropic => &["haiku", "sonnet"],
-            Self::OpenAI | Self::OpenCode => &["mini", "haiku", "flash"],
+            Self::OpenAI | Self::OpenCode | Self::Custom => &["mini", "haiku", "flash"],
+            Self::Google => &["flash-lite", "flash"],
+            // Gateways list models from many labs as "lab/model".
+            Self::OpenRouter | Self::Vercel => {
+                &["claude-haiku", "gemini-2.5-flash", "mini", "flash"]
+            }
             Self::Ollama => &["coder", "llama", "qwen"],
         }
     }
@@ -76,6 +136,13 @@ pub fn normalize_base_url(kind: ProviderKind, raw: &str) -> String {
     }
     if !url.contains("://") {
         url = format!("http://{url}");
+    }
+    if kind == ProviderKind::Custom {
+        // People often paste the full endpoint.
+        let t = url.trim_end_matches('/');
+        if let Some(s) = t.strip_suffix("/chat/completions") {
+            url = s.to_string();
+        }
     }
     if kind == ProviderKind::Ollama {
         loop {
@@ -123,11 +190,36 @@ pub fn verify(kind: ProviderKind, base_url: &str, key: Option<&str>) -> Result<V
             .get(format!("{base}/v1/models?limit=100"))
             .header("x-api-key", key.unwrap_or_default())
             .header("anthropic-version", "2023-06-01"),
-        ProviderKind::OpenAI | ProviderKind::OpenCode => client
-            .get(format!("{base}/models"))
-            .bearer_auth(key.unwrap_or_default()),
         ProviderKind::Ollama => client.get(format!("{base}/api/tags")),
+        _ => {
+            let r = client.get(format!("{base}/models"));
+            match key {
+                Some(k) => r.bearer_auth(k),
+                None => r,
+            }
+        }
     };
+
+    // These gateways list models without looking at the key, so ask them
+    // about the key itself first.
+    let key_check = match kind {
+        ProviderKind::OpenRouter => Some(format!("{base}/key")),
+        ProviderKind::Vercel => Some(format!("{base}/credits")),
+        _ => None,
+    };
+    if let Some(url) = key_check {
+        let resp = client
+            .get(url)
+            .bearer_auth(key.unwrap_or_default())
+            .send()
+            .with_context(|| format!("could not reach {base}"))?;
+        if resp.status().as_u16() == 401 {
+            bail!(
+                "the key was rejected ({}). Check it and try again.",
+                resp.status()
+            );
+        }
+    }
 
     let resp = req
         .send()
@@ -136,10 +228,22 @@ pub fn verify(kind: ProviderKind, base_url: &str, key: Option<&str>) -> Result<V
     if status.as_u16() == 401 || status.as_u16() == 403 {
         bail!("the key was rejected ({status}). Check it and try again.");
     }
+    let body: serde_json::Value = match resp.json() {
+        Ok(b) => b,
+        Err(_) if !status.is_success() => bail!("{} answered {status}", kind.name()),
+        Err(e) => return Err(e).context("unexpected response"),
+    };
     if !status.is_success() {
-        bail!("{} answered {status}", kind.label());
+        // Gemini answers a bad key with 400 "Please pass a valid API key".
+        let msg = body["error"]["message"].as_str().unwrap_or_default();
+        if msg.to_lowercase().contains("api key") {
+            bail!("the key was rejected ({msg}). Check it and try again.");
+        }
+        if msg.is_empty() {
+            bail!("{} answered {status}", kind.name());
+        }
+        bail!("{} answered {status}: {msg}", kind.name());
     }
-    let body: serde_json::Value = resp.json().context("unexpected response")?;
     Ok(parse_models(kind, &body))
 }
 
@@ -163,6 +267,15 @@ mod url_tests {
             "http://box:11434"
         );
         assert_eq!(normalize_base_url(o, ""), "http://localhost:11434");
+        let c = ProviderKind::Custom;
+        assert_eq!(
+            normalize_base_url(c, "localhost:4000/v1/chat/completions"),
+            "http://localhost:4000/v1"
+        );
+        assert_eq!(
+            normalize_base_url(c, "https://gateway.example.com/v1/"),
+            "https://gateway.example.com/v1"
+        );
         assert!(is_local("http://localhost:11434"));
         assert!(is_local("http://127.0.0.1:11434"));
         assert!(is_local("http://[::1]:11434"));
@@ -183,6 +296,20 @@ pub fn parse_models(kind: ProviderKind, body: &serde_json::Value) -> Vec<String>
                 .collect()
         })
         .unwrap_or_default();
+    if kind == ProviderKind::Google {
+        // Gemini lists ids as "models/gemini-...", along with embedding,
+        // image and speech models that can't chat.
+        models = models
+            .into_iter()
+            .map(|m| m.strip_prefix("models/").map(String::from).unwrap_or(m))
+            .filter(|m| {
+                (m.starts_with("gemini") || m.starts_with("gemma"))
+                    && !["embedding", "tts", "image", "audio", "live"]
+                        .iter()
+                        .any(|bad| m.contains(bad))
+            })
+            .collect();
+    }
     models.dedup();
     models
 }
@@ -216,6 +343,43 @@ mod tests {
         let m = parse_models(ProviderKind::Ollama, &body);
         assert_eq!(m.len(), 2);
         assert_eq!(default_model_index(ProviderKind::Ollama, &m), 1);
+    }
+
+    #[test]
+    fn tidies_gemini_models() {
+        let body = json!({"data": [
+            {"id": "models/gemini-2.5-pro"},
+            {"id": "models/gemini-2.5-flash"},
+            {"id": "models/gemini-embedding-001"},
+            {"id": "models/imagen-4.0-generate-001"},
+            {"id": "models/gemini-2.5-flash-preview-tts"},
+        ]});
+        let m = parse_models(ProviderKind::Google, &body);
+        assert_eq!(m, vec!["gemini-2.5-pro", "gemini-2.5-flash"]);
+        assert_eq!(default_model_index(ProviderKind::Google, &m), 1);
+    }
+
+    #[test]
+    fn gateways_prefer_a_fast_model() {
+        let m = vec![
+            "anthropic/claude-opus-4.5".to_string(),
+            "openai/gpt-5".to_string(),
+            "anthropic/claude-haiku-4.5".to_string(),
+        ];
+        assert_eq!(default_model_index(ProviderKind::OpenRouter, &m), 2);
+    }
+
+    #[test]
+    fn every_provider_round_trips() {
+        #[derive(Serialize, Deserialize)]
+        struct W {
+            p: ProviderKind,
+        }
+        for p in ProviderKind::ALL {
+            let s = toml::to_string(&W { p }).unwrap();
+            assert!(s.contains(&format!("\"{}\"", p.id())), "{s}");
+            assert_eq!(toml::from_str::<W>(&s).unwrap().p, p);
+        }
     }
 
     #[test]
