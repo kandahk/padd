@@ -47,7 +47,7 @@ With Homebrew:
 brew install kandahk/padd/padd
 ```
 
-Or with the install script, which downloads the latest release, checks its checksum and puts `padd` in `~/.local/bin`:
+Or with the install script, which downloads the latest release, checks its checksum and puts `padd` in `~/.local/bin`. If that folder isn't on your `PATH`, it adds it to your shell's startup file (`~/.zshrc`, `~/.bashrc`, fish's `conf.d`, or `~/.profile`); set `PADD_NO_MODIFY_PATH=1` to skip that:
 
 ```sh
 curl -fsSL https://paddterm.dev/install.sh | sh
