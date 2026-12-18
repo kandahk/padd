@@ -2,7 +2,9 @@
 # Installs the latest padd release for macOS or Linux.
 #   curl -fsSL https://paddterm.dev/install.sh | sh
 # Set PADD_VERSION=v0.1.2 to pick a version, or PADD_INSTALL_DIR to choose
-# where the binary goes (default: ~/.local/bin).
+# where the binary goes (default: ~/.local/bin). If that folder isn't on
+# your PATH, the installer adds it to your shell's startup file; set
+# PADD_NO_MODIFY_PATH=1 to skip that.
 set -eu
 
 repo="kandahk/padd"
@@ -62,7 +64,35 @@ mkdir -p "$dir"
 install -m 755 "$tmp/$name/padd" "$dir/padd"
 say "Installed padd $version to $dir/padd"
 
+# Put $dir on PATH for new shells, unless it already is.
+add_to_path() {
+  case "$(basename "${SHELL:-sh}")" in
+    zsh) rc="${ZDOTDIR:-$HOME}/.zshrc"; line="export PATH=\"$dir:\$PATH\"" ;;
+    bash)
+      if [ "$(uname -s)" = Darwin ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi
+      line="export PATH=\"$dir:\$PATH\"" ;;
+    fish)
+      rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/padd.fish"
+      line="fish_add_path -g \"$dir\"" ;;
+    *) rc="$HOME/.profile"; line="export PATH=\"$dir:\$PATH\"" ;;
+  esac
+  if [ -f "$rc" ] && grep -qF "$line" "$rc"; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$rc")"
+  printf '\n# Added by the padd installer\n%s\n' "$line" >> "$rc" || return 1
+  say "Added $dir to your PATH in $rc"
+}
+
 case ":$PATH:" in
   *":$dir:"*) say "Run \`padd\` to start." ;;
-  *) say "Add $dir to your PATH, then run \`padd\`. For zsh: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;;
+  *)
+    if [ -n "${PADD_NO_MODIFY_PATH:-}" ]; then
+      say "Add $dir to your PATH, then run \`padd\`."
+    elif add_to_path; then
+      say "Open a new terminal (or run: export PATH=\"$dir:\$PATH\"), then run \`padd\`."
+    else
+      say "Could not update your shell config. Add $dir to your PATH, then run \`padd\`."
+    fi
+    ;;
 esac

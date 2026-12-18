@@ -51,6 +51,24 @@ fn write_fallback(map: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
+/// What this OS calls its key store, for messages to the user.
+pub fn keychain_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macOS Keychain"
+    } else {
+        "system keyring (Secret Service)"
+    }
+}
+
+/// The key-store choice shown in `/provider`, with what to expect on this OS.
+pub fn keychain_choice() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macOS Keychain (safest; may ask for your password after each padd upgrade)"
+    } else {
+        "System keyring, such as GNOME Keyring or KWallet (safest; needs a desktop session)"
+    }
+}
+
 pub enum Stored {
     Keychain,
     File(PathBuf),
