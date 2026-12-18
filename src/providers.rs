@@ -105,7 +105,9 @@ impl ProviderKind {
             Self::OpenCode => Some("https://opencode.ai/auth"),
             Self::Google => Some("https://aistudio.google.com/apikey"),
             Self::OpenRouter => Some("https://openrouter.ai/settings/keys"),
-            Self::Vercel => Some("https://vercel.com/dashboard (AI Gateway > API Keys)"),
+            Self::Vercel => {
+                Some("https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys")
+            }
             Self::Ollama | Self::Custom => None,
         }
     }
