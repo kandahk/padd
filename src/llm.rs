@@ -465,6 +465,12 @@ fn check(resp: reqwest::blocking::Response) -> Result<reqwest::blocking::Respons
     }
     let text = resp.text().unwrap_or_default();
     let detail = error_detail(&text);
+    if detail.contains("high demand") {
+        // Gemini says this to keys without billing too, not just when busy.
+        bail!(
+            "{status}: {detail}\n  If this keeps happening, link a billing account to your Gemini API key at https://aistudio.google.com/apikey, or pick another model with /provider."
+        )
+    }
     if matches!(status.as_u16(), 500 | 502 | 503 | 504 | 529) {
         bail!(
             "{status}: {detail}\n  The provider is overloaded right now. Try again in a minute, or pick another model with /provider."
