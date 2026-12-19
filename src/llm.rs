@@ -190,9 +190,8 @@ impl Client {
             .post(format!("{}/v1/messages", self.base_url()))
             .header("x-api-key", self.key.as_deref().unwrap_or_default())
             .header("anthropic-version", "2023-06-01")
-            .json(&body)
-            .send()
-            .context("could not reach Anthropic")?;
+            .json(&body);
+        let resp = send_retrying(resp).context("could not reach Anthropic")?;
         read_sse(check(resp)?, on_text, |v| {
             if v["type"] == "error" {
                 return Err(anyhow::anyhow!(
@@ -229,9 +228,8 @@ impl Client {
             .http
             .post(format!("{}/responses", self.base_url()))
             .bearer_auth(self.key.as_deref().unwrap_or_default())
-            .json(&body)
-            .send()
-            .context("could not reach OpenAI")?;
+            .json(&body);
+        let resp = send_retrying(resp).context("could not reach OpenAI")?;
         read_sse(check(resp)?, on_text, |v| match v["type"].as_str() {
             Some("response.output_text.delta") => {
                 Ok(v["delta"].as_str().map(|t| Piece::Text(t.into())))
@@ -294,10 +292,7 @@ impl Client {
             if calls < MAX_SEARCHES {
                 body["tools"] = tools.clone();
             }
-            let resp = self
-                .chat_completions()
-                .json(&body)
-                .send()
+            let resp = send_retrying(self.chat_completions().json(&body))
                 .with_context(|| format!("could not reach {}", self.cfg.provider.name()))?;
             let v: Value = check(resp)?.json()?;
             let msg = &v["choices"][0]["message"];
@@ -341,10 +336,7 @@ impl Client {
             "stream": true,
             "messages": messages,
         });
-        let resp = self
-            .chat_completions()
-            .json(&body)
-            .send()
+        let resp = send_retrying(self.chat_completions().json(&body))
             .with_context(|| format!("could not reach {}", self.cfg.provider.name()))?;
         read_sse(check(resp)?, on_text, |v| {
             if let Some(msg) = v["error"]["message"].as_str() {
@@ -436,17 +428,61 @@ pub fn verify_ollama_web_key(key: &str) -> Result<()> {
     ollama_web_tool(&http, key, "web_search", &json!({"query": "padd terminal"})).map(|_| ())
 }
 
+/// Sends a request, retrying a couple of times when the provider says it is
+/// busy (429, 5xx, Anthropic's 529), which is usually brief.
+fn send_retrying(req: reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response> {
+    const TRIES: u32 = 3;
+    let mut wait = Duration::from_secs(1);
+    for attempt in 1.. {
+        let resp = match req.try_clone() {
+            Some(r) => r.send()?,
+            None => return Ok(req.send()?),
+        };
+        if attempt >= TRIES || !busy(resp.status().as_u16()) {
+            return Ok(resp);
+        }
+        let after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        crate::shell::debug_log(&format!("provider busy ({}), retrying", resp.status()));
+        std::thread::sleep(after.unwrap_or(wait).min(Duration::from_secs(8)));
+        wait *= 2;
+    }
+    unreachable!()
+}
+
+fn busy(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504 | 529)
+}
+
 fn check(resp: reqwest::blocking::Response) -> Result<reqwest::blocking::Response> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
     }
     let text = resp.text().unwrap_or_default();
-    let detail = serde_json::from_str::<Value>(&text)
+    let detail = error_detail(&text);
+    if matches!(status.as_u16(), 500 | 502 | 503 | 504 | 529) {
+        bail!(
+            "{status}: {detail}\n  The provider is overloaded right now. Try again in a minute, or pick another model with /provider."
+        )
+    }
+    bail!("{status}: {detail}")
+}
+
+/// The message out of a provider's error body. Most send {"error": {...}};
+/// Gemini wraps that in a list.
+fn error_detail(text: &str) -> String {
+    serde_json::from_str::<Value>(text)
         .ok()
-        .and_then(|v| v["error"]["message"].as_str().map(String::from))
-        .unwrap_or(text);
-    bail!("{status}: {}", detail.trim())
+        .and_then(|v| {
+            let v = if v.is_array() { v[0].clone() } else { v };
+            v["error"]["message"].as_str().map(String::from)
+        })
+        .unwrap_or_else(|| text.trim().to_string())
 }
 
 /// Reads a server-sent events stream, pulling text out of each `data:` line.
@@ -497,6 +533,18 @@ fn parse_sse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_detail_reads_gemini_lists() {
+        let gemini = r#"[{"error": {"code": 503, "message": "This model is currently experiencing high demand.", "status": "UNAVAILABLE"}}]"#;
+        assert_eq!(
+            error_detail(gemini),
+            "This model is currently experiencing high demand."
+        );
+        let openai = r#"{"error": {"message": "bad key"}}"#;
+        assert_eq!(error_detail(openai), "bad key");
+        assert_eq!(error_detail(" oops "), "oops");
+    }
 
     #[test]
     fn parses_openai_stream() {
